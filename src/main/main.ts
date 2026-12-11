@@ -11,6 +11,11 @@ import { watchBoard } from './notifier';
 const dataDirOverride = process.env.JANKO_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
+// One Janko at a time: a second launch (such as the desktop shortcut) brings the first forward instead of
+// failing on the port. This comes after userData is set, so a scratch instance has its own lock.
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.quit();
+
 const DEFAULT_PORT = 4317;
 
 let mainWindow: BrowserWindow | null = null;
@@ -97,12 +102,23 @@ function reportStartupFailure(error: unknown): void {
   app.exit(1);
 }
 
-app.whenReady().then(async () => {
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+async function startApp(): Promise<void> {
+  await app.whenReady();
   // Windows shows notifications only for an app with an identity.
   app.setAppUserModelId('Janko');
   const server = await start();
   createWindow(server.url);
   console.log(JSON.stringify({ event: 'janko.ready', url: server.url, dataDir: app.getPath('userData') }));
-}).catch(reportStartupFailure);
+}
+
+// A second instance has already asked to quit. It must not open the Board or take the port.
+if (hasInstanceLock) startApp().catch(reportStartupFailure);
 
 app.on('window-all-closed', () => app.quit());
