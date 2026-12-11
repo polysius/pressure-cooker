@@ -71,10 +71,7 @@ interface Running {
   unacknowledged: MessageId[];
 }
 
-/** Why a process is being killed. A `recycle` starts a fresh one afterwards if Messages are waiting. */
-type StopReason = 'end' | 'shutdown' | 'recycle';
-
-type Phase = { kind: 'none' } | Running | { kind: 'stopping'; process: ClaudeProcess; reason: StopReason };
+type Phase = { kind: 'none' } | Running | { kind: 'stopping'; process: ClaudeProcess };
 
 function turnTimer(turn: Turn): Timer | null {
   switch (turn.kind) {
@@ -128,7 +125,7 @@ export class AgentRunner {
 
     if (phase.model !== agent.model) {
       // The new model applies at the next Message: restart when idle, and hold Messages until the turn ends.
-      if (phase.turn.kind === 'between') this.stopProcess(phase, 'recycle');
+      if (phase.turn.kind === 'between') this.stopProcess(phase);
       return;
     }
     if (phase.turn.kind === 'interrupting') return;
@@ -161,8 +158,7 @@ export class AgentRunner {
   /** End: kills the process and marks the Agent Ended. */
   end(): void {
     const phase = this.phase;
-    if (phase.kind === 'running') this.stopProcess(phase, 'end');
-    else if (phase.kind === 'stopping') phase.reason = 'end';
+    if (phase.kind === 'running') this.stopProcess(phase);
     this.noteEnded();
     this.setStatus('ended');
     // Step 7: release the Agent's Claims here.
@@ -172,7 +168,7 @@ export class AgentRunner {
   recycleIfModelChanged(): void {
     const phase = this.phase;
     if (this.closed || phase.kind !== 'running' || phase.turn.kind !== 'between') return;
-    if (phase.model !== this.board.getAgent(this.agentId)?.model) this.stopProcess(phase, 'recycle');
+    if (phase.model !== this.board.getAgent(this.agentId)?.model) this.stopProcess(phase);
   }
 
   /** Kills the process and leaves a Working Agent Idle. Resolves once the process is gone. */
@@ -404,13 +400,13 @@ export class AgentRunner {
 
   /** The process stops but the Agent stays Idle. The next Message resumes its session. */
   private onIdleTimeout(phase: Running): void {
-    if (this.phase === phase && phase.turn.kind === 'between') this.stopProcess(phase, 'recycle');
+    if (this.phase === phase && phase.turn.kind === 'between') this.stopProcess(phase);
   }
 
   private interruptTimedOut(phase: Running): void {
     if (this.phase !== phase || phase.turn.kind !== 'interrupting') return;
     this.setStatus('idle');
-    this.stopProcess(phase, 'recycle');
+    this.stopProcess(phase);
   }
 
   /** Replaces the turn and cancels the old turn's timer. */
@@ -421,9 +417,10 @@ export class AgentRunner {
 
   // ---- stopping and exiting ----
 
-  private stopProcess(phase: Running, reason: StopReason): void {
+  /** Kills the process. When it has exited, Messages still waiting start a fresh one. */
+  private stopProcess(phase: Running): void {
     this.setTurn(phase, { kind: 'between', idleTimer: null });
-    this.phase = { kind: 'stopping', process: phase.process, reason };
+    this.phase = { kind: 'stopping', process: phase.process };
     phase.process.kill();
   }
 
@@ -434,7 +431,9 @@ export class AgentRunner {
     this.closeOpenToolCalls();
 
     if (phase.kind === 'stopping') {
-      if (phase.reason === 'recycle') this.deliverPending();
+      // A Message may have arrived while the process was being killed, such as the Owner's reply right after End.
+      // Whether it starts the process again is up to deliverPending: an Ended Agent wakes only for the Owner.
+      this.deliverPending();
       return;
     }
     const wasWorking = phase.turn.kind !== 'between';

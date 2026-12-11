@@ -492,6 +492,32 @@ describe('End and waking', () => {
     expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
   });
 
+  it('wakes on an Owner reply that lands while the process is still being stopped by End', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+
+    // Killing a process takes a moment, and the reply comes before it is done.
+    h.engine.end(agent.id);
+    h.say(agent, 'sorry, one more thing');
+
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'the answer to the reply');
+    expect(h.replies(agent)).toEqual(['ok: hello', 'ok: sorry, one more thing']);
+    expect(h.starts()).toHaveLength(2);
+  });
+
+  it('does not wake on a Guest or Agent Message that lands while the process is still being stopped by End', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const guest = h.board.registerGuest('visitor');
+
+    h.engine.end(agent.id);
+    h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'psst' } });
+
+    await pause(500);
+    expect(h.starts()).toHaveLength(1);
+    expect(h.status(agent)).toBe('ended');
+  });
+
   it('stops the process after the idle timeout and resumes the same session on the next Message', async () => {
     const h = setup({ idleTimeoutMs: 300 });
     const agent = await startAndAnswer(h, 'hello');
