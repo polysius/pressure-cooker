@@ -363,6 +363,14 @@ export class Board {
     });
   }
 
+  /** Tool Messages whose output has not come, oldest first. After a restart, none of them can still be running. */
+  listOpenToolCalls(): Message[] {
+    return this.db
+      .prepare("select * from messages where json_extract(body, '$.kind') = 'tool' and json_extract(body, '$.output') is null order by n")
+      .all()
+      .map(messageFromRow);
+  }
+
   /** `null` removes a key; any other value sets it. Keys not in the patch stay. */
   setLabels(threadId: ThreadId, patch: Record<string, string | null>): Thread {
     return this.write(() => {

@@ -40,6 +40,9 @@ export interface Timing {
 
 type Timer = ReturnType<typeof setTimeout>;
 
+/** What a tool line shows when its process ended before the tool's result came. */
+export const TOOL_STOPPED_OUTPUT = 'Stopped before it finished.';
+
 /**
  * What a live process is doing. The Agent is Idle only in `between`, which needs a turn that has ended
  * and no written Delivery that claude has not yet read.
@@ -182,6 +185,7 @@ export class AgentRunner {
     }
     if (phase.kind !== 'none') await phase.process.exited;
     this.phase = { kind: 'none' };
+    this.closeOpenToolCalls();
     if (this.board.getAgent(this.agentId)?.status === 'working') this.board.setAgentStatus(this.agentId, 'idle');
   }
 
@@ -427,7 +431,7 @@ export class AgentRunner {
     const phase = this.phase;
     if (this.closed || phase.kind === 'none' || phase.process !== child) return;
     this.phase = { kind: 'none' };
-    this.toolMessages.clear();
+    this.closeOpenToolCalls();
 
     if (phase.kind === 'stopping') {
       if (phase.reason === 'recycle') this.deliverPending();
@@ -456,6 +460,18 @@ export class AgentRunner {
       ? ' Make sure `claude` is installed and on PATH. On Windows, set JANKO_CLAUDE_COMMAND to the full path of `claude.exe`.'
       : '';
     return `Janko could not start \`claude\` (${info.startError}).${hint}`;
+  }
+
+  /** A tool line whose result never came would show Running for ever, so close it with an error. */
+  private closeOpenToolCalls(): void {
+    for (const messageId of this.toolMessages.values()) {
+      try {
+        this.board.updateToolCall({ messageId, output: TOOL_STOPPED_OUTPUT, isError: true });
+      } catch (error) {
+        console.error(`Agent ${this.agentId}: could not close tool call ${messageId}`, error);
+      }
+    }
+    this.toolMessages.clear();
   }
 
   // ---- Board helpers ----

@@ -2,7 +2,7 @@
 import type { Board } from '../core/board';
 import { deliveryTargetId } from '../core/delivery';
 import type { AgentId, LoggedEvent } from '../core/model';
-import { AgentRunner, type LaunchConfig, type McpLaunch, type Timing } from './agent-runner';
+import { AgentRunner, TOOL_STOPPED_OUTPUT, type LaunchConfig, type McpLaunch, type Timing } from './agent-runner';
 import type { ClaudeCommand } from './claude-process';
 
 export interface EngineOptions {
@@ -46,6 +46,10 @@ export class AgentEngine {
       jankoUrl,
       baseEnv: this.options.baseEnv ?? process.env,
     };
+    // The processes of the last run are gone, so a tool line it left open will never get its result.
+    for (const message of this.board.listOpenToolCalls()) {
+      this.board.updateToolCall({ messageId: message.id, output: TOOL_STOPPED_OUTPUT, isError: true });
+    }
     // An Agent left Working was cut off when the last run ended.
     for (const agent of this.board.listAgents()) {
       if (agent.status === 'working') this.board.setAgentStatus(agent.id, 'idle');

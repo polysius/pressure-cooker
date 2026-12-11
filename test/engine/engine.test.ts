@@ -401,6 +401,72 @@ describe('Deliveries are acknowledged by claude, not by the write', () => {
   });
 });
 
+describe('tool lines that never get a result', () => {
+  /** Each tool line of the Home thread as [name, output, isError]. */
+  function toolLines(h: Harness, agent: Agent) {
+    return homeMessages(h, agent).flatMap((m) => (m.body.kind === 'tool' ? [[m.body.name, m.body.output, m.body.isError]] : []));
+  }
+
+  async function startLongStep(h: Harness, agent: Agent) {
+    h.say(agent, '[tool 30000] a very long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    expect(toolLines(h, agent)).toEqual([['Bash', null, false]]);
+  }
+
+  it('are closed with an error when the Agent is Ended', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    await startLongStep(h, agent);
+
+    h.engine.end(agent.id);
+
+    await until(() => toolLines(h, agent)[0]?.[1] !== null, 'the tool line to close');
+    expect(toolLines(h, agent)).toEqual([['Bash', 'Stopped before it finished.', true]]);
+  });
+
+  it('are closed with an error when the process crashes', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    await startLongStep(h, agent);
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    process.kill(pid);
+
+    await until(() => notes(h, agent).length === 1, 'the crash note');
+    expect(toolLines(h, agent)).toEqual([['Bash', 'Stopped before it finished.', true]]);
+  });
+
+  it('are closed with an error when Janko shuts down', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    await startLongStep(h, agent);
+
+    await h.engine.shutdown();
+
+    expect(toolLines(h, agent)).toEqual([['Bash', 'Stopped before it finished.', true]]);
+  });
+
+  it('left open by a previous run are closed when the engine starts', () => {
+    const h = setup({ start: false });
+    const agent = h.createAgent();
+    const open = h.board.postMessage({
+      threadId: agent.homeThreadId,
+      author: { kind: 'agent', agentId: agent.id },
+      body: { kind: 'tool', toolUseId: 'toolu_old', name: 'Bash', input: {}, output: null, isError: false },
+    });
+    const finished = h.board.postMessage({
+      threadId: agent.homeThreadId,
+      author: { kind: 'agent', agentId: agent.id },
+      body: { kind: 'tool', toolUseId: 'toolu_done', name: 'Read', input: {}, output: 'fine', isError: false },
+    });
+
+    h.engine.start('http://127.0.0.1:4317');
+
+    expect(h.board.getMessage(open.id)?.body).toMatchObject({ output: 'Stopped before it finished.', isError: true });
+    expect(h.board.getMessage(finished.id)?.body).toMatchObject({ output: 'fine', isError: false });
+  });
+});
+
 describe('End and waking', () => {
   it('End kills the process. Guests and Agents do not wake it. The Owner does, on the same session.', async () => {
     const h = setup();

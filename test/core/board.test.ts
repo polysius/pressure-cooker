@@ -176,6 +176,24 @@ describe('tool calls', () => {
     expect(board.eventsSince(0).at(-1)?.event).toEqual({ type: 'message', message: updated });
   });
 
+  it('lists the tool calls that have no output yet', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const post = (toolUseId: string, output: string | null) =>
+      board.postMessage({
+        threadId: agent.homeThreadId,
+        author: { kind: 'agent', agentId: agent.id },
+        body: { kind: 'tool', toolUseId, name: 'Read', input: {}, output, isError: false },
+      });
+    const open = post('toolu_open', null);
+    post('toolu_done', 'text');
+    board.postMessage({ threadId: agent.homeThreadId, author: owner, body: { kind: 'text', markdown: 'a text Message' } });
+
+    expect(board.listOpenToolCalls().map((m) => m.id)).toEqual([open.id]);
+    board.updateToolCall({ messageId: open.id, output: 'late', isError: false });
+    expect(board.listOpenToolCalls()).toEqual([]);
+  });
+
   it('refuses to update a message that is not a tool call', () => {
     const { board, channel } = newBoardWithChannel();
     const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'x' });
