@@ -6,6 +6,7 @@ import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
 import { type Board, BoardError } from '../core/board';
 import type { AgentId, Author, ChannelId, GuestId, LoggedEvent, ThreadId } from '../core/model';
+import { type AgentControl, agentRoutes } from './agentRoutes';
 import {
   createChannelBody,
   createThreadBody,
@@ -25,6 +26,8 @@ export interface StartServerOptions {
   host?: string;
   /** A built UI folder to serve for non-API GET paths. */
   uiDir?: string;
+  /** The Agent engine. Without it the server has no Agent routes. */
+  agents?: AgentControl;
 }
 
 export interface RunningServer {
@@ -44,12 +47,12 @@ class HttpError extends Error {
   }
 }
 
-interface Reply {
+export interface Reply {
   status: number;
   body: unknown;
 }
 
-interface RequestContext {
+export interface RequestContext {
   params: Record<string, string>;
   query: URLSearchParams;
   /** Who is calling, from the X-Janko-As header. */
@@ -62,7 +65,7 @@ interface RequestContext {
   closed: Promise<void>;
 }
 
-type Handler = (ctx: RequestContext) => Reply | Promise<Reply>;
+export type Handler = (ctx: RequestContext) => Reply | Promise<Reply>;
 
 interface Route {
   method: string;
@@ -172,6 +175,8 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
 
     route('GET', '/api/settings', () => ok(board.getSettings())),
     route('PATCH', '/api/settings', async (ctx) => ok(board.updateSettings(await ctx.body(settingsPatchBody)))),
+
+    ...(options.agents ? agentRoutes(board, options.agents).map((r) => route(r.method, r.path, r.handler)) : []),
   ];
 
   async function readJson(req: http.IncomingMessage): Promise<unknown> {

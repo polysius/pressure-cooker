@@ -1,0 +1,441 @@
+// The Agent engine against a real Board in memory and the fake claude (test/fake-claude.mjs).
+// Every test asserts what the Owner would see: Board state, Messages, and what the fake claude was started with.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { openBoard, type Board } from '../../src/core/board';
+import type { Agent, AgentStatus, Channel, Message } from '../../src/core/model';
+import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
+import { AgentEngine } from '../../src/engine/engine';
+
+const fakeClaude = path.join(import.meta.dirname, '..', 'fake-claude.mjs');
+
+interface LogEntry {
+  pid: number;
+  kind: 'start' | 'stdin';
+  argv?: string[];
+  cwd?: string;
+  envNames?: string[];
+  line?: string;
+}
+
+interface SetupOptions {
+  /** Added to the environment the engine hands to claude, before cleaning. */
+  env?: Record<string, string>;
+  idleTimeoutMs?: number;
+  /** Replaces the fake claude. */
+  claude?: ClaudeCommand;
+  /** Leave the engine stopped, so a test can prepare the Board first. */
+  start?: boolean;
+}
+
+interface Harness {
+  board: Board;
+  channel: Channel;
+  engine: AgentEngine;
+  folder: string;
+  dataDir: string;
+  /** Creates an Agent. Its brief, if given, is sent as the Owner's first Message. */
+  createAgent(name?: string, brief?: string): Agent;
+  /** The Owner writes in an Agent's Home thread. */
+  say(agent: Agent, markdown: string): void;
+  /** What each fake claude process logged, oldest first. */
+  starts(): LogEntry[];
+  stdin(): LogEntry[];
+  replies(agent: Agent): string[];
+  status(agent: Agent): AgentStatus;
+}
+
+const toClean: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const clean of toClean.splice(0).reverse()) await clean();
+});
+
+function setup(options: SetupOptions = {}): Harness {
+  const board = openBoard(':memory:');
+  const channel = board.createChannel({ name: 'build' });
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-engine-project-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-engine-data-'));
+  const logFile = path.join(dataDir, 'fake-claude.log');
+  const engine = new AgentEngine({
+    board,
+    dataDir,
+    claude: options.claude ?? { command: process.execPath, prefixArgs: [fakeClaude] },
+    mcp: { command: process.execPath, args: ['mcp.cjs'], env: { SOMETHING_FOR_MCP: '1' } },
+    baseEnv: { ...process.env, FAKE_CLAUDE_LOG: logFile, ...options.env },
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+    settleMs: 100,
+    stopGraceMs: 2000,
+  });
+  if (options.start !== false) engine.start('http://127.0.0.1:4317');
+
+  // Processes must be gone before their folders can be removed on Windows.
+  toClean.push(async () => {
+    await engine.shutdown();
+    board.close();
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+
+  const log = (): LogEntry[] =>
+    fs.existsSync(logFile)
+      ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as LogEntry)
+      : [];
+  const say = (agent: Agent, markdown: string) => {
+    board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'owner' }, body: { kind: 'text', markdown } });
+  };
+
+  return {
+    board,
+    channel,
+    engine,
+    folder,
+    dataDir,
+    createAgent(name = 'ada', brief) {
+      const agent = board.createAgent({ name, channelId: channel.id, projectFolder: folder, model: null });
+      if (brief !== undefined) say(agent, brief);
+      return agent;
+    },
+    say,
+    starts: () => log().filter((entry) => entry.kind === 'start'),
+    stdin: () => log().filter((entry) => entry.kind === 'stdin'),
+    replies: (agent) =>
+      board
+        .listMessages(agent.homeThreadId)
+        .flatMap((m) => (m.author.kind === 'agent' && m.author.agentId === agent.id && m.body.kind === 'text' ? [m.body.markdown] : [])),
+    status: (agent) => board.getAgent(agent.id)?.status ?? 'ended',
+  };
+}
+
+async function until(condition: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The value after a flag in a process's argv. */
+function flagValue(argv: string[] | undefined, flag: string): string | undefined {
+  const index = argv?.indexOf(flag) ?? -1;
+  return index >= 0 ? argv?.[index + 1] : undefined;
+}
+
+function homeMessages(h: Harness, agent: Agent): Message[] {
+  return h.board.listMessages(agent.homeThreadId);
+}
+
+function notes(h: Harness, agent: Agent): string[] {
+  return homeMessages(h, agent).flatMap((m) => (m.body.kind === 'note' ? [m.body.text] : []));
+}
+
+/** Records the Agent's status each time it changes. */
+function watchStatuses(h: Harness, agent: Agent): AgentStatus[] {
+  const seen: AgentStatus[] = [];
+  h.board.subscribe((logged) => {
+    if (logged.event.type !== 'agent' || logged.event.agent.id !== agent.id) return;
+    if (seen.at(-1) !== logged.event.agent.status) seen.push(logged.event.agent.status);
+  });
+  return seen;
+}
+
+/** Starts an Agent and waits until its first reply is in and it is Idle again. */
+async function startAndAnswer(h: Harness, brief: string, name?: string): Promise<Agent> {
+  const agent = h.createAgent(name);
+  h.say(agent, brief);
+  await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the first reply and Idle');
+  return agent;
+}
+
+describe('starting an Agent', () => {
+  it('runs claude clean and unrestricted, and shows its reply in the Home thread', async () => {
+    const h = setup({
+      env: {
+        ANTHROPIC_API_KEY: 'secret',
+        CLAUDECODE: '1',
+        CLAUDE_CODE_ENTRYPOINT: 'cli',
+        CLAUDE_CONFIG_DIR: 'C:\\owner-claude',
+      },
+    });
+    const agent = h.createAgent('ada');
+    const statuses = watchStatuses(h, agent);
+    h.say(agent, 'hello there');
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the reply and Idle');
+
+    const [start] = h.starts();
+    expect(h.starts()).toHaveLength(1);
+    expect(fs.realpathSync(start?.cwd ?? '')).toBe(fs.realpathSync(h.folder));
+    expect(flagValue(start?.argv, '--permission-mode')).toBe('bypassPermissions');
+    expect(start?.argv).not.toContain('--resume');
+    expect(start?.argv).not.toContain('--model');
+    // Only the Owner's CLAUDE_CONFIG_DIR gets through. JANKO names would come from the machine running the tests.
+    expect(start?.envNames?.filter((name) => !name.startsWith('JANKO'))).toEqual(['CLAUDE_CONFIG_DIR']);
+
+    const prompt = flagValue(start?.argv, '--append-system-prompt') ?? '';
+    expect(prompt).toContain('ada');
+    expect(prompt).toContain('#build');
+    expect(prompt).toContain(agent.homeThreadId);
+
+    const mcpConfigPath = flagValue(start?.argv, '--mcp-config') ?? '';
+    const mcpConfig = JSON.parse(fs.readFileSync(mcpConfigPath, 'utf8'));
+    expect(mcpConfig.mcpServers.janko.env).toMatchObject({
+      JANKO_AGENT_ID: agent.id,
+      JANKO_URL: 'http://127.0.0.1:4317',
+      SOMETHING_FOR_MCP: '1',
+    });
+
+    expect(h.replies(agent)).toEqual(['ok: hello there']);
+    expect(h.board.getAgent(agent.id)?.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(statuses).toEqual(['working', 'idle']);
+  });
+
+  it('turns tool calls into tool Messages with their output filled in', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, '[write src/a.ts] [tool 50] go');
+
+    const tools = homeMessages(h, agent).flatMap((m) => (m.body.kind === 'tool' ? [m.body] : []));
+    expect(tools.map((t) => [t.name, t.output, t.isError])).toEqual([
+      ['Write', 'updated src/a.ts', false],
+      ['Bash', 'done', false],
+    ]);
+    expect(tools[0]?.input).toMatchObject({ file_path: 'src/a.ts' });
+  });
+
+  it('does not start when the Project folder is missing, and says so', async () => {
+    const h = setup();
+    const agent = h.board.createAgent({
+      name: 'lost',
+      channelId: h.channel.id,
+      projectFolder: path.join(h.folder, 'not-there'),
+      model: null,
+    });
+    h.say(agent, 'hello');
+    await until(() => notes(h, agent).length === 1, 'a note');
+
+    expect(notes(h, agent)[0]).toContain('Project folder does not exist');
+    expect(h.starts()).toHaveLength(0);
+    expect(h.status(agent)).toBe('idle');
+  });
+
+  it('turns an Agent left Working by a previous run Idle', () => {
+    const h = setup({ start: false });
+    const agent = h.createAgent();
+    h.board.setAgentStatus(agent.id, 'working');
+
+    h.engine.start('http://127.0.0.1:4317');
+
+    expect(h.status(agent)).toBe('idle');
+  });
+});
+
+describe('Messages while an Agent works', () => {
+  it('answers a Message written during a tool step in the same turn', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 600] first');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    expect(h.status(agent)).toBe('working');
+
+    h.say(agent, 'second');
+    await until(() => h.status(agent) === 'idle' && h.replies(agent).length > 0, 'the reply and Idle');
+
+    expect(h.replies(agent)).toEqual(['ok: [tool 600] first | also: second']);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('Stop ends the step, leaves the same process alive, and the next Message is answered', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 30000] a very long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.stop(agent.id);
+    await until(() => h.status(agent) === 'idle', 'Idle after Stop');
+    expect(isAlive(pid)).toBe(true);
+
+    h.say(agent, 'are you there');
+    await until(() => h.replies(agent).length === 1, 'the answer');
+    expect(h.replies(agent)).toEqual(['ok: are you there']);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('kills the process and goes Idle when Stop is not answered in time, and the next Message resumes the session', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 30000] [deaf] a step that ignores the interrupt');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    const [{ pid }] = h.starts() as [LogEntry];
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+
+    h.engine.stop(agent.id);
+    await until(() => h.status(agent) === 'idle' && !isAlive(pid), 'the kill after the grace period');
+
+    h.say(agent, 'are you there');
+    await until(() => h.replies(agent).length === 1, 'the answer');
+    expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
+  });
+});
+
+describe('End and waking', () => {
+  it('End kills the process. Guests and Agents do not wake it. The Owner does, on the same session.', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.end(agent.id);
+    await until(() => !isAlive(pid), 'the process to die');
+    expect(h.status(agent)).toBe('ended');
+
+    const guest = h.board.registerGuest('visitor');
+    const other = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null });
+    h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'psst' } });
+    h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'agent', agentId: other.id }, body: { kind: 'text', markdown: 'hey' } });
+    await pause(300);
+    expect(h.starts()).toHaveLength(1);
+    expect(h.status(agent)).toBe('ended');
+
+    h.say(agent, 'welcome back');
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'the Owner wakes the Agent');
+    expect(h.starts()).toHaveLength(2);
+    expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
+  });
+
+  it('stops the process after the idle timeout and resumes the same session on the next Message', async () => {
+    const h = setup({ idleTimeoutMs: 300 });
+    const agent = await startAndAnswer(h, 'hello');
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    await until(() => !isAlive(pid), 'the idle timeout to stop the process');
+    expect(h.status(agent)).toBe('idle');
+
+    h.say(agent, 'again');
+    await until(() => h.replies(agent).length === 2, 'the second answer');
+    expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
+  });
+});
+
+describe('changing the model', () => {
+  it('restarts an idle process now, and the next Message resumes the session on the new model', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.board.setAgentModel(agent.id, 'new-model');
+    await until(() => !isAlive(pid), 'the idle process to stop');
+
+    h.say(agent, 'again');
+    await until(() => h.replies(agent).length === 2, 'the second answer');
+    const second = h.starts()[1];
+    expect(flagValue(second?.argv, '--model')).toBe('new-model');
+    expect(flagValue(second?.argv, '--resume')).toBe(sessionId);
+  });
+
+  it('lets a working Agent finish its turn first, then stops it', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 400] busy');
+    await until(() => h.status(agent) === 'working' && h.starts().length === 1, 'Working');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.board.setAgentModel(agent.id, 'new-model');
+    await until(() => h.replies(agent).length === 1, 'the turn to finish');
+    await until(() => !isAlive(pid), 'the process to stop after its turn');
+    expect(h.status(agent)).toBe('idle');
+  });
+});
+
+describe('failures', () => {
+  it('says plainly when the Claude Code sign-in is missing', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[signed-out]');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the sign-in note');
+
+    expect(notes(h, agent)[0]).toContain('claude auth login');
+  });
+
+  it('posts a note when the process exits mid-turn, goes Idle, and resumes on the next Message', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+
+    h.say(agent, '[exit 1]');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the crash note');
+    expect(notes(h, agent)[0]).toContain('exit code 1');
+    expect(h.starts()).toHaveLength(1);
+
+    h.say(agent, 'are you back');
+    await until(() => h.replies(agent).length === 2, 'the answer after the crash');
+    expect(h.starts()).toHaveLength(2);
+    expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
+  });
+
+  // On Windows, Node refuses to spawn a .cmd file without a shell by throwing, not by an error event.
+  it.each(['no-such-claude', 'no-such-claude.cmd'])('says so when claude cannot be started at all (%s)', async (file) => {
+    const h = setup({ claude: { command: path.join(os.tmpdir(), file), prefixArgs: [] } });
+    const agent = h.createAgent();
+    h.say(agent, 'hello');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the start failure note');
+
+    expect(notes(h, agent)[0]).toContain('could not be started');
+  });
+});
+
+describe('Deliveries from elsewhere on the Board', () => {
+  it("reach an Agent with a [Janko] header that names the author and the thread", async () => {
+    const h = setup();
+    const ada = await startAndAnswer(h, 'hello', 'ada');
+    const bob = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null });
+
+    h.board.postMessage({ threadId: ada.homeThreadId, author: { kind: 'agent', agentId: bob.id }, body: { kind: 'text', markdown: 'can you review my PR?' } });
+    await until(() => h.replies(ada).length === 2, 'the answer to bob');
+
+    const reply = h.replies(ada)[1] ?? '';
+    expect(reply).toContain('[Janko] bob (an Agent) wrote in the thread');
+    expect(reply).toContain('can you review my PR?');
+    expect(reply).toContain('janko `reply` tool');
+    expect(reply).toContain(ada.homeThreadId);
+  });
+
+  it("pass the Owner's own words in the Agent's Home thread through untouched", async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '/grill-with-docs build me a thing');
+    await until(() => h.replies(agent).length === 1, 'the answer');
+
+    expect(h.replies(agent)).toEqual(['ok: /grill-with-docs build me a thing']);
+    expect(h.stdin().some((entry) => entry.line?.includes('[Janko]'))).toBe(false);
+  });
+});
+
+describe('cleanClaudeEnv', () => {
+  it('drops Claude Code, Anthropic and Electron-as-Node variables in any letter case and keeps the rest', () => {
+    const cleaned = cleanClaudeEnv({
+      PATH: '/bin',
+      HOME: '/home/o',
+      CLAUDE_CONFIG_DIR: '/owner',
+      CLAUDECODE: '1',
+      Claude_Code_Entrypoint: 'cli',
+      ANTHROPIC_API_KEY: 'k',
+      anthropic_base_url: 'u',
+      ELECTRON_RUN_AS_NODE: '1',
+    });
+    expect(cleaned).toEqual({ PATH: '/bin', HOME: '/home/o', CLAUDE_CONFIG_DIR: '/owner' });
+  });
+});

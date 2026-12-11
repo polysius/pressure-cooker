@@ -1,0 +1,126 @@
+// The Agent routes, with the Agent engine replaced by a recorder.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openBoard, type Board } from '../../src/core/board';
+import type { AgentId, Channel } from '../../src/core/model';
+import { startServer, type RunningServer } from '../../src/server/server';
+
+let board: Board;
+let server: RunningServer;
+let channel: Channel;
+let folder: string;
+let calls: string[];
+
+beforeEach(async () => {
+  board = openBoard(':memory:');
+  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-agents-api-'));
+  channel = board.createChannel({ name: 'build', projectFolder: folder });
+  calls = [];
+  server = await startServer({
+    board,
+    port: 0,
+    agents: {
+      stop: (id: AgentId) => calls.push(`stop ${id}`),
+      end: (id: AgentId) => calls.push(`end ${id}`),
+    },
+  });
+});
+
+afterEach(async () => {
+  await server.close();
+  board.close();
+  fs.rmSync(folder, { recursive: true, force: true });
+});
+
+async function call(method: string, route: string, body?: unknown) {
+  const response = await fetch(server.url + route, {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: response.status, json: (await response.json()) as any };
+}
+
+describe('POST /api/agents', () => {
+  it("creates the Agent in the Channel's Project folder and sends the brief as the Owner's first Message", async () => {
+    const { status, json } = await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'Build the thing', model: 'opus' });
+
+    expect(status).toBe(201);
+    expect(json).toMatchObject({ name: 'ada', projectFolder: folder, model: 'opus', status: 'idle', channelId: channel.id });
+    const messages = board.listMessages(json.homeThreadId);
+    expect(messages.map((m) => [m.author, m.body])).toEqual([[{ kind: 'owner' }, { kind: 'text', markdown: 'Build the thing' }]]);
+    expect(board.pendingDeliveries(json.id)).toHaveLength(1);
+  });
+
+  it("lets the request name another folder, and the model default to the Owner's", async () => {
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-agents-other-'));
+    try {
+      const { status, json } = await call('POST', '/api/agents', { name: 'bob', channelId: channel.id, brief: 'x', projectFolder: other });
+      expect(status).toBe(201);
+      expect(json).toMatchObject({ projectFolder: other, model: null });
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('answers 400 when there is no folder or the folder does not exist', async () => {
+    const bare = board.createChannel({ name: 'bare' });
+    const noFolder = await call('POST', '/api/agents', { name: 'a', channelId: bare.id, brief: 'x' });
+    expect(noFolder.status).toBe(400);
+    expect(noFolder.json.error).toContain('project folder');
+
+    const missing = await call('POST', '/api/agents', { name: 'a', channelId: channel.id, brief: 'x', projectFolder: path.join(folder, 'nope') });
+    expect(missing.status).toBe(400);
+    expect(missing.json.error).toContain('does not exist');
+    expect(board.listAgents()).toEqual([]);
+  });
+
+  it('answers 404 for an unknown Channel and 400 for a bad body', async () => {
+    expect((await call('POST', '/api/agents', { name: 'a', channelId: 'ch_nope', brief: 'x' })).status).toBe(404);
+    expect((await call('POST', '/api/agents', { name: 'a', channelId: channel.id })).status).toBe(400);
+    expect((await call('POST', '/api/agents', { name: '', channelId: channel.id, brief: 'x' })).status).toBe(400);
+  });
+});
+
+describe('stop, end and model', () => {
+  async function newAgent() {
+    return (await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'x' })).json;
+  }
+
+  it('hands Stop and End to the engine', async () => {
+    const agent = await newAgent();
+    expect((await call('POST', `/api/agents/${agent.id}/stop`)).status).toBe(200);
+    expect((await call('POST', `/api/agents/${agent.id}/end`)).status).toBe(200);
+    expect(calls).toEqual([`stop ${agent.id}`, `end ${agent.id}`]);
+  });
+
+  it('answers 404 for an unknown Agent', async () => {
+    expect((await call('POST', '/api/agents/ag_nope/stop')).status).toBe(404);
+    expect((await call('POST', '/api/agents/ag_nope/end')).status).toBe(404);
+    expect((await call('PATCH', '/api/agents/ag_nope', { model: 'x' })).status).toBe(404);
+    expect(calls).toEqual([]);
+  });
+
+  it('changes the model, and null goes back to the default', async () => {
+    const agent = await newAgent();
+    expect((await call('PATCH', `/api/agents/${agent.id}`, { model: 'sonnet' })).json).toMatchObject({ model: 'sonnet' });
+    expect(board.getAgent(agent.id)?.model).toBe('sonnet');
+    expect((await call('PATCH', `/api/agents/${agent.id}`, { model: null })).json).toMatchObject({ model: null });
+    expect((await call('PATCH', `/api/agents/${agent.id}`, { model: 5 })).status).toBe(400);
+    expect((await call('PATCH', `/api/agents/${agent.id}`, { name: 'x' })).status).toBe(400);
+  });
+});
+
+describe('without an engine', () => {
+  it('has no Agent routes', async () => {
+    const bare = await startServer({ board, port: 0 });
+    try {
+      const response = await fetch(`${bare.url}/api/agents`, { method: 'POST' });
+      expect(response.status).toBe(404);
+    } finally {
+      await bare.close();
+    }
+  });
+});

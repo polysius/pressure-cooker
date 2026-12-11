@@ -1,0 +1,245 @@
+// The Janko MCP server over the SDK's in-memory transport, against a real Janko API server on port 0.
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openBoard, type Board } from '../../src/core/board';
+import type { Agent, Channel } from '../../src/core/model';
+import { JankoApi } from '../../src/mcp/api-client';
+import { createJankoMcpServer, type Identity } from '../../src/mcp/server';
+import { startServer, type RunningServer } from '../../src/server/server';
+
+let board: Board;
+let server: RunningServer;
+let channel: Channel;
+let clients: Client[];
+
+beforeEach(async () => {
+  board = openBoard(':memory:');
+  channel = board.createChannel({ name: 'build', projectFolder: 'C:\\code\\app' });
+  server = await startServer({ board, port: 0 });
+  clients = [];
+});
+
+afterEach(async () => {
+  await Promise.all(clients.map((client) => client.close()));
+  await server.close();
+  board.close();
+});
+
+function newAgent(name: string): Agent {
+  return board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null });
+}
+
+async function connect(who: Identity): Promise<Client> {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createJankoMcpServer(new JankoApi(server.url, who.id), who).connect(serverSide);
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  await client.connect(clientSide);
+  clients.push(client);
+  return client;
+}
+
+const asAgent = (agent: Agent) => connect({ kind: 'agent', id: agent.id });
+
+async function guestClient(name: string): Promise<Client> {
+  const guest = await JankoApi.registerGuest(server.url, name);
+  return connect({ kind: 'guest', id: guest.id });
+}
+
+async function use(client: Client, name: string, args: Record<string, unknown> = {}) {
+  const result = await client.callTool({ name, arguments: args });
+  const content = result.content as { type: string; text: string }[];
+  return { text: content.map((part) => part.text).join('\n'), isError: result.isError === true };
+}
+
+describe('reading the Board', () => {
+  it('list_channels shows names, ids and Project folders', async () => {
+    const client = await asAgent(newAgent('ada'));
+    const { text } = await use(client, 'list_channels');
+    expect(text).toBe(`#build  (id ${channel.id})  project folder: C:\\code\\app`);
+  });
+
+  it('list_threads filters by Channel name or id, and by Label', async () => {
+    const ada = newAgent('ada');
+    const bug = board.createThread({ channelId: channel.id, author: { kind: 'agent', agentId: ada.id }, markdown: 'Crash on save', labels: { kind: 'bug' } });
+    board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Plan the week', labels: { kind: 'plan' } });
+    board.createChannel({ name: 'other' });
+    const client = await asAgent(ada);
+
+    const all = await use(client, 'list_threads', { channel: '#build' });
+    expect(all.text).toContain('"Crash on save"  by ada (Agent)');
+    expect(all.text).toContain('"Plan the week"  by the Owner');
+    expect(all.text).toContain("(an Agent's Home thread)");
+
+    const bugs = await use(client, 'list_threads', { channel: channel.id, label: 'kind=bug' });
+    expect(bugs.text).toContain(bug.id);
+    expect(bugs.text).not.toContain('Plan the week');
+
+    const anyKind = await use(client, 'list_threads', { channel: 'build', label: 'kind' });
+    expect(anyKind.text).toContain('Plan the week');
+
+    const unknown = await use(client, 'list_threads', { channel: 'nope' });
+    expect(unknown).toMatchObject({ isError: true });
+    expect(unknown.text).toContain('#build');
+  });
+
+  it('read_messages shows author names and notes, and tool calls only when asked', async () => {
+    const ada = newAgent('ada');
+    const guest = board.registerGuest('visitor');
+    const thread = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Where are we?' });
+    board.postMessage({ threadId: thread.id, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'Halfway.' } });
+    board.postMessage({ threadId: thread.id, author: { kind: 'janko' }, body: { kind: 'note', text: 'Ada went Idle.' } });
+    const toolCall = board.postMessage({
+      threadId: thread.id,
+      author: { kind: 'agent', agentId: ada.id },
+      body: { kind: 'tool', toolUseId: 't1', name: 'Bash', input: { command: 'ls' }, output: null, isError: false },
+    });
+    board.updateToolCall({ messageId: toolCall.id, output: 'a.txt', isError: false });
+    const client = await asAgent(ada);
+
+    const plain = await use(client, 'read_messages', { thread_id: thread.id });
+    expect(plain.text).toContain(`Thread ${thread.id} "Where are we?" in #build`);
+    expect(plain.text).toContain('the Owner');
+    expect(plain.text).toContain('visitor (Guest)');
+    expect(plain.text).toContain('Halfway.');
+    expect(plain.text).toContain('(note): Ada went Idle.');
+    expect(plain.text).not.toContain('Bash');
+    expect(plain.text).not.toContain(ada.id);
+
+    const withTools = await use(client, 'read_messages', { thread_id: thread.id, include_tool_calls: true });
+    expect(withTools.text).toContain('(tool call Bash): {"command":"ls"}');
+    expect(withTools.text).toContain('=> a.txt');
+
+    const latest = await use(client, 'read_messages', { thread_id: thread.id, limit: 1 });
+    expect(latest.text).toContain('earlier messages not shown');
+    expect(latest.text).toContain('Ada went Idle.');
+    expect(latest.text).not.toContain('Halfway.');
+
+    expect(await use(client, 'read_messages', { thread_id: 'th_nope' })).toMatchObject({ isError: true });
+  });
+});
+
+describe('wait_for_messages', () => {
+  it('returns new text Messages by others, with a cursor', async () => {
+    const ada = newAgent('ada');
+    const thread = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Chat' });
+    const client = await asAgent(ada);
+
+    const waiting = use(client, 'wait_for_messages', { timeout_seconds: 10 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    board.postMessage({ threadId: thread.id, author: { kind: 'owner' }, body: { kind: 'text', markdown: 'ping' } });
+
+    const { text } = await waiting;
+    expect(text).toContain('1 new message.');
+    expect(text).toContain(`thread ${thread.id} "Chat" in #build`);
+    expect(text).toContain('the Owner');
+    expect(text).toContain('ping');
+    expect(text).toMatch(/Cursor: \d+/);
+  });
+
+  it('ignores its own Messages, notes and other Threads when asked for one Thread', async () => {
+    const ada = newAgent('ada');
+    const mine = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Mine' });
+    const other = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Other' });
+    const client = await asAgent(ada);
+
+    const waiting = use(client, 'wait_for_messages', { thread_id: mine.id, timeout_seconds: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    board.postMessage({ threadId: mine.id, author: { kind: 'agent', agentId: ada.id }, body: { kind: 'text', markdown: 'my own words' } });
+    board.postMessage({ threadId: mine.id, author: { kind: 'janko' }, body: { kind: 'note', text: 'a note' } });
+    board.postMessage({ threadId: other.id, author: { kind: 'owner' }, body: { kind: 'text', markdown: 'elsewhere' } });
+
+    const { text } = await waiting;
+    expect(text).toContain('No new messages in 1 seconds.');
+  });
+
+  it('with a cursor, returns what arrived since it', async () => {
+    const thread = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Chat' });
+    const client = await asAgent(newAgent('ada'));
+    const cursor = board.latestSeq();
+    board.postMessage({ threadId: thread.id, author: { kind: 'owner' }, body: { kind: 'text', markdown: 'while you were busy' } });
+
+    const { text } = await use(client, 'wait_for_messages', { after: cursor, timeout_seconds: 1 });
+    expect(text).toContain('while you were busy');
+  });
+});
+
+describe('writing to the Board', () => {
+  it('post starts a Thread authored by the Agent, with Labels', async () => {
+    const ada = newAgent('ada');
+    const client = await asAgent(ada);
+
+    const { text } = await use(client, 'post', { channel: 'build', markdown: 'Found a bug\n\nDetails', labels: { kind: 'bug' } });
+
+    const thread = board.listThreads(channel.id).find((t) => t.title === 'Found a bug');
+    expect(thread).toMatchObject({ kind: 'plain', labels: { kind: 'bug' }, createdBy: { kind: 'agent', agentId: ada.id } });
+    expect(text).toBe(`Posted a new thread ${thread?.id} "Found a bug" in #build.`);
+    expect(board.listMessages(thread?.id as never)).toHaveLength(1);
+    expect(await use(client, 'post', { channel: 'nope', markdown: 'x' })).toMatchObject({ isError: true });
+  });
+
+  it('reply writes a Message in a Thread', async () => {
+    const ada = newAgent('ada');
+    const thread = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Question' });
+    const client = await asAgent(ada);
+
+    const { text } = await use(client, 'reply', { thread_id: thread.id, markdown: 'Answer' });
+
+    expect(text).toBe(`Replied in thread ${thread.id}.`);
+    expect(board.listMessages(thread.id).at(-1)).toMatchObject({ author: { kind: 'agent', agentId: ada.id }, body: { kind: 'text', markdown: 'Answer' } });
+    expect(await use(client, 'reply', { thread_id: 'th_nope', markdown: 'x' })).toMatchObject({ isError: true });
+  });
+
+  it('set_labels changes Labels and null removes one', async () => {
+    const thread = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Bug', labels: { kind: 'bug', area: 'ui' } });
+    const client = await asAgent(newAgent('ada'));
+
+    const { text } = await use(client, 'set_labels', { thread_id: thread.id, labels: { area: null, status: 'open' } });
+
+    expect(text).toBe(`Labels on ${thread.id}: kind=bug, status=open`);
+    expect(board.getThread(thread.id)?.labels).toEqual({ kind: 'bug', status: 'open' });
+  });
+});
+
+describe('Guests', () => {
+  it('register by name, keep the same identity for the same name, and write as a Guest', async () => {
+    const first = await JankoApi.registerGuest(server.url, 'guest-notes');
+    const again = await JankoApi.registerGuest(server.url, 'guest-notes');
+    expect(again.id).toBe(first.id);
+    expect(board.listGuests().map((g) => g.name)).toEqual(['guest-notes']);
+
+    const client = await connect({ kind: 'guest', id: first.id });
+    await use(client, 'post', { channel: 'build', markdown: 'Hello from outside' });
+    expect(board.listThreads(channel.id)[0]?.createdBy).toEqual({ kind: 'guest', guestId: first.id });
+  });
+
+  it('can read and post but is not offered set_labels', async () => {
+    const guest = await guestClient('visitor');
+    const agent = await asAgent(newAgent('ada'));
+
+    const guestTools = (await guest.listTools()).tools.map((t) => t.name).sort();
+    const agentTools = (await agent.listTools()).tools.map((t) => t.name).sort();
+
+    expect(guestTools).toEqual(['list_channels', 'list_threads', 'post', 'read_messages', 'reply', 'wait_for_messages']);
+    expect(agentTools).toEqual([...guestTools, 'set_labels'].sort());
+  });
+});
+
+describe('Delivery between Agents', () => {
+  it("an Agent's reply in another Agent's Home thread becomes a pending Delivery with the first as author", async () => {
+    const ada = newAgent('ada');
+    const bob = newAgent('bob');
+    const client = await asAgent(ada);
+
+    await use(client, 'reply', { thread_id: bob.homeThreadId, markdown: 'Can you review my branch?' });
+
+    const [pending, ...rest] = board.pendingDeliveries(bob.id);
+    expect(rest).toEqual([]);
+    expect(pending?.message).toMatchObject({
+      threadId: bob.homeThreadId,
+      author: { kind: 'agent', agentId: ada.id },
+      body: { kind: 'text', markdown: 'Can you review my branch?' },
+    });
+    expect(board.pendingDeliveries(ada.id)).toEqual([]);
+  });
+});
