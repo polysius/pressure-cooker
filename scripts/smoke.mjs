@@ -9,8 +9,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import electronPath from 'electron';
 
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-smoke-'));
-// Port 0 picks a free port, so the smoke run never clashes with a Janko the Owner has open.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-smoke-'));
+// Port 0 picks a free port, so the smoke run never clashes with a Pressure Cooker the Owner has open.
 const env = { ...process.env, PRESSURE_COOKER_DATA_DIR: dataDir, PRESSURE_COOKER_PORT: '0' };
 // Inside another Electron app (such as the Claude desktop app) this would make Electron act as plain Node.
 delete env.ELECTRON_RUN_AS_NODE;

@@ -1,4 +1,4 @@
-// Puts a Janko shortcut on the Owner's desktop. Usage: npm run shortcut
+// Puts a Pressure Cooker shortcut on the Owner's desktop. Usage: npm run shortcut
 // The shortcut runs scripts/launch.vbs, which builds the latest code and opens the app with no terminal window.
 // PRESSURE_COOKER_SHORTCUT_DIR writes the shortcut to another folder instead of the Desktop.
 import { execFileSync } from 'node:child_process';
@@ -19,7 +19,7 @@ function powershell(script, env = {}) {
 
 // Asking Windows, not guessing %USERPROFILE%\Desktop, so a OneDrive-redirected desktop works.
 const folder = process.env.PRESSURE_COOKER_SHORTCUT_DIR ?? powershell("[Environment]::GetFolderPath('Desktop')");
-const shortcutPath = path.join(folder, 'Janko.lnk');
+const shortcutPath = path.join(folder, 'Pressure Cooker.lnk');
 
 // The script text is fixed. Paths travel in environment variables, so no path can break out of a string.
 const createShortcut = `
@@ -30,7 +30,7 @@ $link.TargetPath = Join-Path $env:SystemRoot 'System32\\wscript.exe'
 $link.Arguments = '"' + $env:PRESSURE_COOKER_LAUNCHER + '"'
 $link.WorkingDirectory = $env:PRESSURE_COOKER_REPO
 $link.IconLocation = $env:PRESSURE_COOKER_ICON
-$link.Description = 'Open Janko with the latest code'
+$link.Description = 'Open Pressure Cooker with the latest code'
 $link.Save()
 `;
 
