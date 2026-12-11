@@ -4,14 +4,14 @@ import type { Agent, AgentId, Author, MessageBody, Thread } from './model';
 /** The one Agent a Message in this Thread is delivered to, if any. */
 export function deliveryTargetId(thread: Thread): AgentId | null {
   switch (thread.kind) {
-    case 'home':
+    case 'agent':
       return thread.agentId;
     case 'task': {
       // A Claim exists exactly while the Task is claimed or blocked.
       const { status } = thread.task;
       return status.state === 'claimed' || status.state === 'blocked' ? status.claimedBy : null;
     }
-    case 'plain':
+    case 'note':
       return null;
   }
 }
