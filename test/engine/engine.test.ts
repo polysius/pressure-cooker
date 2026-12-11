@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAgentChoice } from '../../src/core/agent-choice';
 import { openBoard, type Board } from '../../src/core/board';
-import type { Agent, AgentStatus, Channel, Message } from '../../src/core/model';
+import { defaultSettings, type Agent, type AgentStatus, type Channel, type Message } from '../../src/core/model';
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
 import { AgentRunner } from '../../src/engine/agent-runner';
 import { AgentEngine } from '../../src/engine/engine';
@@ -553,9 +553,24 @@ describe('End and waking', () => {
     const h = setup({ start: false });
     const task = h.board.createTask({ channelId: h.channel.id, author: { kind: 'owner' }, title: 'Fix it', markdown: 'Fix it' });
     const agent = h.board.createAgent({ name: 'ada', channelId: h.channel.id, projectFolder: h.folder, model: null, effort: null, startedOnTask: task.id });
-    const prompt = buildSystemPrompt(agent, h.channel);
+    const prompt = buildSystemPrompt(agent, h.channel, defaultSettings);
     expect(prompt).toContain(`thread ${task.id}`);
     expect(prompt).toContain('complete_task');
+  });
+
+  it('tells an Agent which model and effort its subagents run on, from the settings', () => {
+    const h = setup({ start: false });
+    const agent = h.createAgent();
+    const prompt = buildSystemPrompt(agent, h.channel, {
+      ...defaultSettings,
+      defaultModel: 'opus-x',
+      defaultEffort: 'high',
+      codingModel: 'sonnet-y',
+      codingEffort: 'low',
+    });
+    expect(prompt).toContain('run on sonnet-y with effort low');
+    expect(prompt).toContain('run on opus-x with effort high');
+    expect(prompt).toContain('poteto-mode');
   });
 
   it('stops the process after the idle timeout and resumes the same session on the next Message', async () => {

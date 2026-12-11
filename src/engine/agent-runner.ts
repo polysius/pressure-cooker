@@ -222,7 +222,7 @@ export class AgentRunner {
       '--permission-mode',
       'bypassPermissions',
       '--append-system-prompt',
-      buildSystemPrompt(agent, channel),
+      buildSystemPrompt(agent, channel, this.board.getSettings()),
       '--mcp-config',
       this.writeMcpConfig(agent),
       ...(agent.model ? ['--model', agent.model] : []),
