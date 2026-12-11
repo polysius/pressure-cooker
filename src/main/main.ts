@@ -28,6 +28,11 @@ function createWindow(url: string): void {
     // __dirname is dist/, so the icon sits one folder up. scripts/make-icon.mjs draws it.
     icon: path.join(__dirname, '..', 'build', 'icon.ico'),
   });
+  // Quitting takes up to 5 s while the Agents stop. A destroyed window must not be touched in that time, by a
+  // second launch, a notification click or a toast check, so the reference goes as soon as the window does.
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
   void mainWindow.loadURL(url);
 }
 
