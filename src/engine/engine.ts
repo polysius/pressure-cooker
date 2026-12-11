@@ -16,6 +16,8 @@ export interface EngineOptions {
   idleTimeoutMs?: number;
   /** How long after a turn ends to wait for claude to read what was written to it before writing it again. */
   redeliverMs?: number;
+  /** The longest shutdown waits for processes to end. Default 5000. */
+  shutdownTimeoutMs?: number;
   stopGraceMs?: number;
 }
 
@@ -71,11 +73,20 @@ export class AgentEngine {
     this.runnerFor(agentId).end();
   }
 
-  /** Kills every process and leaves Working Agents Idle. Call it before the Board closes. */
+  /**
+   * Kills every process and leaves Working Agents Idle. Call it before the Board closes.
+   * Every process is killed at once, and waiting for them stops after `shutdownTimeoutMs`, so quitting cannot hang.
+   */
   async shutdown(): Promise<void> {
     this.unsubscribe?.();
     this.unsubscribe = null;
-    await Promise.all([...this.runners.values()].map((runner) => runner.shutdown()));
+    const stopped = Promise.all([...this.runners.values()].map((runner) => runner.shutdown()));
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise((resolve) => {
+      giveUp = setTimeout(resolve, this.options.shutdownTimeoutMs ?? 5000);
+    });
+    await Promise.race([stopped, timedOut]);
+    clearTimeout(giveUp);
   }
 
   private runnerFor(agentId: AgentId): AgentRunner {

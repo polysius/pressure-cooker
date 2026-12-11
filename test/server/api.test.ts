@@ -195,6 +195,12 @@ describe('guests and settings', () => {
     expect((await call('GET', '/api/settings')).json.loopLimit).toBe(3);
   });
 
+  it('accepts an idle timeout of a day and no more', async () => {
+    expect((await call('PATCH', '/api/settings', { idleTimeoutMinutes: 1440 })).status).toBe(200);
+    expect((await call('PATCH', '/api/settings', { idleTimeoutMinutes: 1441 })).status).toBe(400);
+    expect((await call('GET', '/api/settings')).json.idleTimeoutMinutes).toBe(1440);
+  });
+
   it('answers 400 for bad settings', async () => {
     expect((await call('PATCH', '/api/settings', { loopLimit: 0 })).status).toBe(400);
     expect((await call('PATCH', '/api/settings', { loopLimit: 'many' })).status).toBe(400);

@@ -65,6 +65,11 @@ interface Running {
   model: string | null;
   turn: Turn;
   /**
+   * True while the session is new and no turn has ended on it. Claude saves a session only once a turn ends,
+   * so `--resume` of one that never did fails.
+   */
+  sessionUnsaved: boolean;
+  /**
    * Deliveries written to the process that claude has not echoed yet, oldest first. They stay `pending` on the
    * Board until claude echoes them, so a process that dies with some of them unread loses nothing.
    */
@@ -83,6 +88,11 @@ function turnTimer(turn: Turn): Timer | null {
     case 'interrupting':
       return turn.timer;
   }
+}
+
+/** The tail of a process's stderr as a Markdown code block, or nothing when it wrote none. */
+function fenced(stderrTail: string): string {
+  return stderrTail === '' ? '' : `\n\n\`\`\`\n${stderrTail.replaceAll('```', "'''")}\n\`\`\``;
 }
 
 function isDirectory(folder: string): boolean {
@@ -226,6 +236,7 @@ export class AgentRunner {
       model: agent.model,
       turn: { kind: 'between', idleTimer: null },
       unacknowledged: [],
+      sessionUnsaved: agent.sessionId === null,
     };
     this.unreadAtEnd.clear();
     this.phase = running;
@@ -353,6 +364,8 @@ export class AgentRunner {
         break;
       }
       case 'sign-in-failed':
+        // Claude never saved a session whose first turn failed to sign in, so resuming it would fail.
+        if (phase.sessionUnsaved && agent.sessionId !== null) this.board.setAgentSession(agent.id, null);
         this.postNote(
           agent,
           "Claude Code's sign-in has expired or is missing. Run `claude auth login` in a terminal, then send your Message again.",
@@ -366,6 +379,7 @@ export class AgentRunner {
 
   private onTurnEnded(phase: Running): void {
     if (phase.turn.kind === 'between' || phase.turn.kind === 'awaiting-turn') return;
+    if (this.board.getAgent(this.agentId)?.sessionId !== null) phase.sessionUnsaved = false;
     // Idle needs every written Delivery to have been read. Otherwise claude may be about to start the turn that reads it.
     if (phase.unacknowledged.length === 0) this.enterBetween(phase);
     else this.setTurn(phase, this.awaitingTurn(phase));
@@ -446,7 +460,7 @@ export class AgentRunner {
   private reportCrash(info: ExitInfo): void {
     const agent = this.board.getAgent(this.agentId);
     if (!agent) return;
-    this.postNote(agent, `${this.describeExit(agent, info)} Send a Message to resume.`);
+    this.postNote(agent, `${this.describeExit(agent, info)} Send a Message to resume.${fenced(info.stderrTail)}`);
     this.setStatus('idle');
   }
 

@@ -3,10 +3,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openBoard, type Board } from '../../src/core/board';
 import type { Agent, AgentStatus, Channel, Message } from '../../src/core/model';
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
+import { AgentRunner } from '../../src/engine/agent-runner';
 import { AgentEngine } from '../../src/engine/engine';
 
 const fakeClaude = path.join(import.meta.dirname, '..', 'fake-claude.mjs');
@@ -26,6 +27,8 @@ interface SetupOptions {
   idleTimeoutMs?: number;
   /** How long after a turn ends the engine waits for a turn that reads what it wrote. Default 400. */
   redeliverMs?: number;
+  /** The longest shutdown may wait. Default 5000. */
+  shutdownTimeoutMs?: number;
   /** Replaces the fake claude. */
   claude?: ClaudeCommand;
   /** Leave the engine stopped, so a test can prepare the Board first. */
@@ -68,6 +71,7 @@ function setup(options: SetupOptions = {}): Harness {
     baseEnv: { ...process.env, FAKE_CLAUDE_LOG: logFile, ...options.env },
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
     redeliverMs: options.redeliverMs ?? 400,
+    ...(options.shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs: options.shutdownTimeoutMs }),
     stopGraceMs: 2000,
   });
   if (options.start !== false) engine.start('http://127.0.0.1:4317');
@@ -590,6 +594,35 @@ describe('failures', () => {
     expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
   });
 
+  it('puts the last 20 lines of stderr in a fenced block of the crash note', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[stderr-lines 30] [stderr the real reason] [exit 1]');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the crash note');
+
+    const note = notes(h, agent)[0] ?? '';
+    expect(note).toContain('exit code 1');
+    const block = /```\n([\s\S]*)\n```$/.exec(note)?.[1]?.split('\n');
+    // 31 lines were written, the reason first, and only the last 20 are kept.
+    expect(block).toHaveLength(20);
+    expect(block?.at(-1)).toBe('line 30');
+    expect(block?.at(0)).toBe('line 11');
+    expect(block).not.toContain('the real reason');
+  });
+
+  it('keeps a short stderr whole, and leaves the fence out when claude wrote nothing', async () => {
+    const h = setup();
+    const noisy = h.createAgent('noisy');
+    h.say(noisy, '[stderr no such model] [exit 2]');
+    await until(() => notes(h, noisy).length === 1, 'the crash note');
+    expect(notes(h, noisy)[0]).toMatch(/```\nno such model\n```$/);
+
+    const quiet = h.createAgent('quiet');
+    h.say(quiet, '[exit 3]');
+    await until(() => notes(h, quiet).length === 1, 'the second crash note');
+    expect(notes(h, quiet)[0]).not.toContain('```');
+  });
+
   // On Windows, Node refuses to spawn a .cmd file without a shell by throwing, not by an error event.
   it.each(['no-such-claude', 'no-such-claude.cmd'])('says so when claude cannot be started at all (%s)', async (file) => {
     const h = setup({ claude: { command: path.join(os.tmpdir(), file), prefixArgs: [] } });
@@ -599,6 +632,48 @@ describe('failures', () => {
 
     expect(notes(h, agent)[0]).toContain('Janko could not start `claude`');
     expect(notes(h, agent)[0]).toContain('JANKO_CLAUDE_COMMAND');
+  });
+});
+
+describe('a session whose first turn could not sign in', () => {
+  it('is not kept, because claude never saved it and --resume of it would fail', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[signed-out]');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the sign-in note');
+    expect(h.board.getAgent(agent.id)?.sessionId).toBeNull();
+
+    h.engine.end(agent.id);
+    h.say(agent, 'logged in now');
+    await until(() => h.replies(agent).length === 1, 'the answer');
+    expect(h.starts()[1]?.argv).not.toContain('--resume');
+  });
+
+  it('is kept when the sign-in fails later, because an earlier turn saved it', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+    expect(sessionId).not.toBeNull();
+
+    h.say(agent, '[signed-out]');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the sign-in note');
+    expect(h.board.getAgent(agent.id)?.sessionId).toBe(sessionId);
+  });
+});
+
+describe('shutting down', () => {
+  it('stops waiting after the timeout when a process does not end, so quitting cannot hang', async () => {
+    const h = setup({ shutdownTimeoutMs: 150 });
+    await startAndAnswer(h, 'hello');
+    const stuck = vi.spyOn(AgentRunner.prototype, 'shutdown').mockImplementation(() => new Promise(() => {}));
+    try {
+      const startedAt = Date.now();
+      await h.engine.shutdown();
+      expect(Date.now() - startedAt).toBeLessThan(3000);
+      expect(stuck).toHaveBeenCalled();
+    } finally {
+      stuck.mockRestore();
+    }
   });
 });
 

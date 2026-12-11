@@ -13,6 +13,7 @@
 //                    next turn starts only after a short pause, as it would behind a slow model
 //   [drop]           messages written during this turn's tool step are never read, as if claude had lost them
 //   [stderr <text>]  write <text> to stderr
+//   [stderr-lines N] write N lines to stderr, "line 1" to "line N"
 // The reply is "ok: <message>", plus " | also: <message>" for each message written mid-turn.
 //
 // Like `claude -p --replay-user-messages`, it echoes each message on stdout when it reads it: right after the
@@ -77,6 +78,8 @@ async function runTurn(text) {
   echo(text);
 
   for (const [, stderrText] of text.matchAll(/\[stderr ([^\]]+)\]/g)) fs.writeSync(2, stderrText + '\n');
+  const stderrLines = text.match(/\[stderr-lines (\d+)\]/);
+  for (let n = 1; n <= Number(stderrLines?.[1] ?? 0); n += 1) fs.writeSync(2, `line ${n}\n`);
 
   const exit = text.match(/\[exit (\d+)\]/);
   if (exit) process.exit(Number(exit[1]));

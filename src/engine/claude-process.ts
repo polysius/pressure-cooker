@@ -15,7 +15,14 @@ export interface ExitInfo {
   signal: NodeJS.Signals | null;
   /** Set when the process could not be started at all, such as when `claude` is not on PATH. */
   startError: string | null;
+  /** The last lines claude wrote to stderr, which is where it says why it failed. Empty if it wrote none. */
+  stderrTail: string;
 }
+
+/** Enough to show why a process failed without filling a Home thread. */
+const STDERR_TAIL_LINES = 20;
+/** After a process exits, how long to wait for the rest of its stderr to be read. */
+const STDERR_DRAIN_MS = 250;
 
 export interface ClaudeProcessOptions {
   claude: ClaudeCommand;
@@ -60,7 +67,7 @@ export class ClaudeProcess {
       child = spawn(options.claude.command, args, {
         cwd: options.cwd,
         env: options.env,
-        stdio: ['pipe', 'pipe', 'ignore'],
+        stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
     } catch (error) {
@@ -68,17 +75,34 @@ export class ClaudeProcess {
     }
     this.child = child;
 
+    // An undrained stderr pipe would eventually block claude, so it is read all the time even though only the tail is kept.
+    const stderrTail: string[] = [];
+    let stderrClosed: Promise<void> = Promise.resolve();
+    if (child?.stderr) {
+      const stderr = child.stderr;
+      stderrClosed = new Promise((resolve) => stderr.once('close', resolve));
+      readline.createInterface({ input: stderr }).on('line', (line) => {
+        stderrTail.push(line);
+        if (stderrTail.length > STDERR_TAIL_LINES) stderrTail.shift();
+      });
+    }
+
     this.exited = new Promise<void>((resolve) => {
-      const finish = (info: ExitInfo) => {
+      const finish = (info: Omit<ExitInfo, 'stderrTail'>) => {
         if (!this.alive) return;
         this.alive = false;
-        options.onExit(info);
+        options.onExit({ ...info, stderrTail: stderrTail.join('\n') });
         resolve();
       };
       // Report asynchronously, so the caller has its reference to this process by then.
       if (child === null) return void process.nextTick(finish, { code: null, signal: null, startError: spawnError });
       child.once('error', (error) => finish({ code: null, signal: null, startError: error.message }));
-      child.once('exit', (code, signal) => finish({ code, signal, startError: null }));
+      child.once('exit', (code, signal) => {
+        // The exit event can come before the last of stderr has been read, and that is the part that matters.
+        void Promise.race([stderrClosed, new Promise((done) => setTimeout(done, STDERR_DRAIN_MS))]).then(() =>
+          finish({ code, signal, startError: null }),
+        );
+      });
     });
 
     // A write to a process that just died fails with EPIPE. The exit event reports that, so this one is not news.
@@ -110,11 +134,25 @@ export class ClaudeProcess {
     const { child } = this;
     const pid = child?.pid;
     if (!this.alive || !child || pid === undefined) return;
-    if (process.platform !== 'win32') {
-      child.kill();
-      return;
-    }
-    const taskkill = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    taskkill.once('error', () => child.kill());
+    if (process.platform === 'win32') killTree(child);
+    else child.kill();
   }
+}
+
+/** Starts the program that kills a process and its children, given the pid. */
+export type TreeKiller = (pid: number) => ChildProcess;
+
+const taskkill: TreeKiller = (pid) => spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+
+/**
+ * Kills a process and everything it started with taskkill. If taskkill cannot do it, because it fails to start or
+ * exits with an error such as access denied, the process itself is killed, so that it still ends and `exited` resolves.
+ */
+export function killTree(child: ChildProcess, killer: TreeKiller = taskkill): void {
+  if (child.pid === undefined) return;
+  const killing = killer(child.pid);
+  killing.once('error', () => child.kill());
+  killing.once('exit', (code) => {
+    if (code !== 0) child.kill();
+  });
 }
