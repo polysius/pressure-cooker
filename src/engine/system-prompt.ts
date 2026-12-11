@@ -41,6 +41,7 @@ function ownerOnlySkillParagraph(): string {
   return (
     'Some skills only the Owner may start, such as /pstack:poteto-mode. When the Owner asks you to build, write a brief from the grilling that names the paths of the docs it produced, ' +
     'call the `post_run_card` tool of the `janko` MCP server with the command and the brief, and stop. The Owner runs the card with a click or by replying yes. ' +
-    'Never try to start such a skill yourself, and never tell the Owner it has started before they run the card.'
+    'Never try to start such a skill yourself, and never tell the Owner it has started before they run the card. ' +
+    'When a Message from the Owner itself starts such a skill, follow the skill.'
   );
 }
