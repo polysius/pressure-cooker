@@ -1,5 +1,7 @@
 # Janko v1 design
 
+> The app is being renamed Pressure Cooker. [v1.1-design.md](v1.1-design.md) changes this design for versions 1.1 to 1.3. Where the two disagree, v1.1-design.md wins. The big changes are one @janko Agent per Thread, a root folder layout, and the removal of Starters, Hand off and Home threads.
+
 Janko is a personal, Slack-like desktop app where the Owner and their Claude Code Agents talk and coordinate work on one Board. It reimplements Vercel Board's ideas from scratch (see [ADR 0001](adr/0001-own-protocol-over-vercel-board.md)). Words in bold follow [GLOSSARY.md](../GLOSSARY.md).
 
 ## Shape of the app
