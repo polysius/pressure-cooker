@@ -6,11 +6,12 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAgentChoice } from '../../src/core/agent-choice';
 import { openBoard, type Board } from '../../src/core/board';
-import { defaultSettings, type Agent, type AgentStatus, type Channel, type Message } from '../../src/core/model';
+import { defaultSettings, type Agent, type AgentStatus, type BoardEvent, type Channel, type Message } from '../../src/core/model';
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
 import { AgentRunner } from '../../src/engine/agent-runner';
 import { AgentEngine } from '../../src/engine/engine';
 import { buildSystemPrompt } from '../../src/engine/system-prompt';
+import { notificationFor } from '../../src/main/notifications';
 
 const fakeClaude = path.join(import.meta.dirname, '..', 'fake-claude.mjs');
 
@@ -161,6 +162,27 @@ function watchStatuses(h: Harness, agent: Agent): AgentStatus[] {
     if (seen.at(-1) !== logged.event.agent.status) seen.push(logged.event.agent.status);
   });
   return seen;
+}
+
+/** Every `agent` event of the Agent, in order, as the Owner's app and notifications would see them. */
+function watchAgentEvents(h: Harness, agent: Agent): Agent[] {
+  const seen: Agent[] = [];
+  h.board.subscribe((logged) => {
+    if (logged.event.type === 'agent' && logged.event.agent.id === agent.id) seen.push(logged.event.agent);
+  });
+  return seen;
+}
+
+/** What the notifier would raise for these events: one when the status steps from Working to Idle. */
+function notificationsFor(events: Agent[]): { atEvent: number }[] {
+  const raised: { atEvent: number }[] = [];
+  events.forEach((agent, index) => {
+    const event: BoardEvent = { type: 'agent', agent };
+    const previousAgentStatus = events[index - 1]?.status ?? null;
+    const context = { previousAgentStatus, previousTaskState: null, latestAgentText: null, agent: null };
+    if (notificationFor(event, context)) raised.push({ atEvent: index });
+  });
+  return raised;
 }
 
 /** Starts an Agent and waits until its first reply is in and it is Idle again. */
@@ -585,6 +607,95 @@ describe('End and waking', () => {
     h.say(agent, 'again');
     await until(() => h.replies(agent).length === 2, 'the second answer');
     expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
+  });
+});
+
+describe('background subagents', () => {
+  const wakeText = 'background task finished';
+
+  it('stays Working from the launch until the subagent ends, then goes Idle once and notifies once', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    const events = watchAgentEvents(h, agent);
+    h.say(agent, '[bg 1000] start a subagent');
+
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the reply while the subagent runs');
+    // The turn has ended, and the Agent is still Working long after the idle rule would have fired.
+    await pause(500);
+    expect(h.status(agent)).toBe('working');
+
+    await until(() => h.replies(agent).includes(wakeText) && h.status(agent) === 'idle', 'the wake turn and Idle');
+    expect(h.board.getAgent(agent.id)?.backgroundTasks).toBe(0);
+
+    // Working from the first write to the end of the subagent, and Idle only on the last event.
+    expect(events.slice(0, -1).every((e) => e.status === 'working')).toBe(true);
+    expect(events.at(-1)?.status).toBe('idle');
+    // The header's count goes 0, 1, 0 (the session id also arrives as an event, so repeats are skipped).
+    expect(events.map((e) => e.backgroundTasks).filter((n, i, all) => n !== all[i - 1])).toEqual([0, 1, 0]);
+    // The Owner hears about it once, and only after the subagent is done.
+    expect(notificationsFor(events)).toEqual([{ atEvent: events.length - 1 }]);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('does not stop the process on the idle timeout while a subagent runs, and stops it after', async () => {
+    const h = setup({ idleTimeoutMs: 200 });
+    const agent = h.createAgent();
+    h.say(agent, '[bg 1500] start a subagent');
+    await until(() => h.replies(agent).length === 1, 'the reply');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    await pause(800);
+    expect(isAlive(pid)).toBe(true);
+    expect(h.status(agent)).toBe('working');
+
+    await until(() => h.status(agent) === 'idle', 'Idle after the subagent');
+    await until(() => !isAlive(pid), 'the idle timeout to stop the process once the subagent is done');
+  });
+
+  it('answers a Delivery written while only the subagent runs, and the status does not flicker', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    const events = watchAgentEvents(h, agent);
+    h.say(agent, '[bg 1500] start a subagent');
+    await until(() => h.board.getAgent(agent.id)?.backgroundTasks === 1 && h.replies(agent).length === 1, 'the reply while the subagent runs');
+
+    h.say(agent, 'are you there');
+    await until(() => h.replies(agent).includes('ok: are you there'), 'the answer');
+    expect(h.status(agent)).toBe('working');
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
+
+    await until(() => h.replies(agent).includes(wakeText) && h.status(agent) === 'idle', 'the wake turn and Idle');
+    expect(events.filter((e) => e.status === 'idle')).toHaveLength(1);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('resets the background count to 0 when the process is killed, and at engine start', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[bg 30000] start a long subagent');
+    await until(() => h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to be counted');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.end(agent.id);
+    await until(() => !isAlive(pid) && h.board.getAgent(agent.id)?.backgroundTasks === 0, 'the kill to reset the count');
+
+    const stale = setup({ start: false });
+    const left = stale.createAgent();
+    stale.board.setAgentBackgroundTasks(left.id, 2);
+    stale.engine.start('http://127.0.0.1:4317');
+    expect(stale.board.getAgent(left.id)?.backgroundTasks).toBe(0);
+  });
+
+  it('goes Idle with a crash note when the process dies while a subagent runs', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[bg 30000] start a long subagent');
+    await until(() => h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to be counted');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    process.kill(pid);
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the crash note');
+    expect(h.board.getAgent(agent.id)?.backgroundTasks).toBe(0);
   });
 });
 

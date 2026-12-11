@@ -4,6 +4,8 @@
 //
 // Each user message is a turn. Directives in the message script the turn:
 //   [tool <ms>]      a Bash step that takes <ms>; messages written meanwhile are read after it and answered in the same turn
+//   [bg <ms>]        launch a background subagent that finishes after <ms>. The turn replies and ends while it runs. When it
+//                    finishes, claude starts a turn of its own, with no message from stdin, that says "background task finished"
 //   [write <path>]   a Write tool call for <path>
 //   [edit <path>]    an Edit tool call for <path>
 //   [signed-out]     answer like a claude with no sign-in
@@ -58,11 +60,18 @@ const result = ({ isError, text, subtype = 'success', apiError }) =>
 let toolCounter = 0;
 const nextToolId = () => `toolu_fake_${++toolCounter}`;
 
+/** The background tasks still running. Claude prints the whole list each time it changes. */
+const backgroundTasks = [];
+const emitBackgroundTasks = () =>
+  emit({ type: 'system', subtype: 'background_tasks_changed', tasks: backgroundTasks.map(({ task_id, description }) => ({ task_id, description })) });
+
 /** What claude prints when it reads a message from stdin. */
 const echo = (text) => conversation('user', text, { isReplay: true });
 
 let currentTurn = null;
+/** Messages from stdin, and WAKE for a turn that claude starts by itself. */
 const inbox = [];
+const WAKE = Symbol('wake');
 
 async function runTurn(text) {
   const turn = {
@@ -120,9 +129,43 @@ async function runTurn(text) {
     for (const message of turn.midTurn) echo(message);
   }
 
+  const background = text.match(/\[bg (\d+)\]/);
+  if (background) launchBackgroundTask(Number(background[1]));
+
   const reply = [`ok: ${text}`, ...turn.midTurn.map((message) => `also: ${message}`)].join(' | ');
   conversation('assistant', [{ type: 'text', text: reply }]);
   result({ isError: false, text: reply });
+}
+
+/** Claude's own Agent tool call, the task it starts, and the moment the task is done. The turn goes on without waiting for it. */
+function launchBackgroundTask(ms) {
+  const toolUseId = nextToolId();
+  const taskId = `task_fake_${toolUseId}`;
+  const description = `background task ${ms}ms`;
+  conversation('assistant', [
+    { type: 'tool_use', id: toolUseId, name: 'Agent', input: { description, subagent_type: 'general-purpose', run_in_background: true, prompt: 'wait' } },
+  ]);
+  emit({ type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: toolUseId, task_type: 'local_agent', is_backgrounded: true, description });
+  backgroundTasks.push({ task_id: taskId, description });
+  emitBackgroundTasks();
+  conversation('user', [{ tool_use_id: toolUseId, type: 'tool_result', content: [{ type: 'text', text: 'Async agent launched successfully.' }], is_error: false }]);
+
+  setTimeout(() => {
+    emit({ type: 'system', subtype: 'task_notification', task_id: taskId, tool_use_id: toolUseId, status: 'completed', summary: description });
+    backgroundTasks.splice(0, backgroundTasks.length, ...backgroundTasks.filter((task) => task.task_id !== taskId));
+    emitBackgroundTasks();
+    // The finished task wakes claude: it starts a turn by itself, after any turn that is running now.
+    inbox.push(WAKE);
+    pump();
+  }, ms);
+}
+
+/** The turn claude starts on its own when a background task finishes. Nothing was written to stdin for it. */
+async function runWakeTurn() {
+  currentTurn = { midTurn: [], abort: new AbortController(), deaf: false, solo: false, drop: false, inToolStep: false };
+  emit({ type: 'system', subtype: 'init', session_id: sessionId, model, permissionMode });
+  conversation('assistant', [{ type: 'text', text: 'background task finished' }]);
+  result({ isError: false, text: 'background task finished' });
 }
 
 const SOLO_GAP_MS = 2000;
@@ -130,9 +173,10 @@ const SOLO_GAP_MS = 2000;
 let running = Promise.resolve();
 function pump() {
   if (currentTurn || inbox.length === 0) return;
-  const text = inbox.shift();
-  running = runTurn(text).finally(async () => {
-    if (text.includes('[solo]')) await sleep(SOLO_GAP_MS);
+  const next = inbox.shift();
+  const turn = next === WAKE ? runWakeTurn() : runTurn(next);
+  running = turn.finally(async () => {
+    if (next !== WAKE && next.includes('[solo]')) await sleep(SOLO_GAP_MS);
     currentTurn = null;
     pump();
   });

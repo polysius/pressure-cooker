@@ -12,6 +12,8 @@ export type ClaudeOutput =
   | { kind: 'tool-use'; toolUseId: string; name: string; input: unknown }
   | { kind: 'tool-result'; toolUseId: string; output: string; isError: boolean }
   | { kind: 'sign-in-failed'; text: string }
+  /** Every background task the process has running now. A full snapshot, so it never drifts the way counting starts and ends would. */
+  | { kind: 'background-tasks'; tasks: { id: string; description: string }[] }
   | { kind: 'turn-ended'; isError: boolean; result: string };
 
 /** The flags that make `claude -p` speak stream-json in both directions. */
@@ -59,6 +61,10 @@ const conversationLine = z.object({
   message: z.object({ content: z.union([z.string(), z.array(contentBlock)]) }),
 });
 
+const backgroundTasksLine = z.object({
+  tasks: z.array(z.object({ task_id: z.string(), description: z.string().optional() })),
+});
+
 const resultLine = z.object({ is_error: z.boolean(), result: z.string().optional() });
 
 /** Parses one stdout line. Lines Janko does not use, including a subagent's inner steps, give no output. */
@@ -74,6 +80,8 @@ export function parseOutputLine(line: string): ClaudeOutput[] {
 
   switch (head.data.type) {
     case 'system': {
+      // task_started, task_progress and task_notification are left out on purpose: they also fire for foreground steps.
+      if (head.data.subtype === 'background_tasks_changed') return parseBackgroundTasks(json);
       if (head.data.subtype !== 'init') return [];
       const init = initLine.safeParse(json);
       return init.success ? [{ kind: 'turn-started', sessionId: init.data.session_id, model: init.data.model }] : [];
@@ -88,6 +96,12 @@ export function parseOutputLine(line: string): ClaudeOutput[] {
     default:
       return [];
   }
+}
+
+function parseBackgroundTasks(json: unknown): ClaudeOutput[] {
+  const parsed = backgroundTasksLine.safeParse(json);
+  if (!parsed.success) return [];
+  return [{ kind: 'background-tasks', tasks: parsed.data.tasks.map((task) => ({ id: task.task_id, description: task.description ?? '' })) }];
 }
 
 function parseConversationLine(from: 'assistant' | 'user', json: unknown): ClaudeOutput[] {
