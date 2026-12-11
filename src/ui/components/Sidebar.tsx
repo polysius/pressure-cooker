@@ -7,9 +7,10 @@ import { StatusDot } from './StatusDot';
 interface SidebarProps {
   onNewChannel: () => void;
   onNewAgent: () => void;
+  onSettings: () => void;
 }
 
-export function Sidebar({ onNewChannel, onNewAgent }: SidebarProps) {
+export function Sidebar({ onNewChannel, onNewAgent, onSettings }: SidebarProps) {
   const { state, dispatch } = useBoard();
   const agents = sortedAgents(state);
   const homeOpen = (agentHome: string) => state.openThreadId === agentHome;
@@ -64,7 +65,10 @@ export function Sidebar({ onNewChannel, onNewAgent }: SidebarProps) {
         </ul>
       </section>
 
-      <ConnectionIndicator />
+      <footer className="sidebar-footer">
+        <ConnectionIndicator />
+        <button type="button" className="quiet" onClick={onSettings}>Settings</button>
+      </footer>
     </nav>
   );
 }

@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BoardError, openBoard } from '../../src/core/board';
-import { defaultSettings, type AgentId, type LoggedEvent } from '../../src/core/model';
+import { Board, BoardError, openBoard } from '../../src/core/board';
+import { defaultSettings, type AgentId, type ChannelId, type LoggedEvent } from '../../src/core/model';
+import { schemaSql } from '../../src/core/schema';
 import { newBoardWithChannel, owner } from './helpers';
 
 describe('event log', () => {
@@ -77,7 +79,7 @@ describe('channels', () => {
 
   it('updates name, project folder and starter, and keeps untouched fields', () => {
     const { board, channel } = newBoardWithChannel();
-    const starter = { command: '/pstack:poteto-mode', model: null };
+    const starter = { command: '/pstack:poteto-mode', model: null, effort: null };
     const updated = board.updateChannel(channel.id, { projectFolder: 'C:\\code', starter });
     expect(updated).toMatchObject({ name: 'build', projectFolder: 'C:\\code', starter });
     expect(board.updateChannel(channel.id, { starter: null }).starter).toBeNull();
@@ -162,7 +164,7 @@ describe('labels', () => {
 describe('tool calls', () => {
   it('fills in a tool message output later and emits the updated message', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
     const call = board.postMessage({
       threadId: agent.homeThreadId,
       author: { kind: 'agent', agentId: agent.id },
@@ -178,7 +180,7 @@ describe('tool calls', () => {
 
   it('lists the tool calls that have no output yet', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
     const post = (toolUseId: string, output: string | null) =>
       board.postMessage({
         threadId: agent.homeThreadId,
@@ -205,29 +207,29 @@ describe('tool calls', () => {
 describe('agents', () => {
   it('creates an idle Agent with a Home thread titled with its name', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: 'opus' });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: 'opus', effort: null });
 
-    expect(agent).toMatchObject({ name: 'Ada', status: 'idle', model: 'opus', sessionId: null, handedOffFrom: null, startedOnTask: null });
+    expect(agent).toMatchObject({ name: 'Ada', status: 'idle', model: 'opus', effort: null, sessionId: null, handedOffFrom: null, startedOnTask: null });
     expect(board.getThread(agent.homeThreadId)).toMatchObject({ kind: 'home', agentId: agent.id, title: 'Ada', channelId: channel.id });
     expect(board.listAgents()).toEqual([agent]);
   });
 
   it('records the status, session and model changes with agent events', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
     board.setAgentStatus(agent.id, 'working');
     board.setAgentSession(agent.id, 'sess-1');
-    const final = board.setAgentModel(agent.id, 'sonnet');
+    const final = board.setAgentChoice(agent.id, { model: 'sonnet' });
 
-    expect(final).toMatchObject({ status: 'working', sessionId: 'sess-1', model: 'sonnet' });
+    expect(final).toMatchObject({ status: 'working', sessionId: 'sess-1', model: 'sonnet', effort: null });
     expect(board.getAgent(agent.id)).toEqual(final);
     expect(board.eventsSince(0).filter((e) => e.event.type === 'agent')).toHaveLength(4);
   });
 
   it('notes a hand-off in the new Agent\'s Home thread', () => {
     const { board, channel } = newBoardWithChannel();
-    const first = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
-    const second = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, handedOffFrom: first.id });
+    const first = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    const second = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null, handedOffFrom: first.id });
     expect(second.handedOffFrom).toBe(first.id);
     expect(board.listMessages(second.homeThreadId)).toMatchObject([{ body: { kind: 'note', text: 'Handed off from Ada in #build.' } }]);
   });
@@ -235,7 +237,7 @@ describe('agents', () => {
   it('refuses a hand-off from an Agent that does not exist, and creates nothing', () => {
     const { board, channel } = newBoardWithChannel();
     const hand = () =>
-      board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, handedOffFrom: 'ag_nope' as AgentId });
+      board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null, handedOffFrom: 'ag_nope' as AgentId });
     expect(hand).toThrow(BoardError);
     expect(board.listAgents()).toEqual([]);
   });
@@ -247,8 +249,8 @@ describe('default Channels', () => {
     const created = board.seedDefaultChannels();
     expect(created.map((c) => [c.name, c.starter])).toEqual([
       ['general', null],
-      ['grill-me', { command: '/grill-with-docs', model: null }],
-      ['build', { command: '/pstack:poteto-mode', model: null }],
+      ['grill-me', { command: '/grill-with-docs', model: null, effort: null }],
+      ['build', { command: '/pstack:poteto-mode', model: null, effort: null }],
     ]);
     expect(board.listChannels()).toEqual(created);
   });
@@ -295,16 +297,59 @@ describe('settings', () => {
     expect(defaultSettings.loopLimit).toBe(20);
 
     const updated = board.updateSettings({ loopLimit: 5 });
-    expect(updated).toEqual({ loopLimit: 5, idleTimeoutMinutes: defaultSettings.idleTimeoutMinutes });
+    expect(updated).toEqual({ ...defaultSettings, loopLimit: 5 });
     expect(board.getSettings()).toEqual(updated);
     expect(board.eventsSince(0).at(-1)?.event).toEqual({ type: 'settings', settings: updated });
+  });
+});
+
+describe('model settings and Agent rows from before effort existed', () => {
+  it('defaults to opus at xhigh for Agents and sonnet at medium for coding subagents', () => {
+    const { board } = newBoardWithChannel();
+    expect(board.getSettings()).toMatchObject({
+      defaultModel: 'opus',
+      defaultEffort: 'xhigh',
+      codingModel: 'sonnet',
+      codingEffort: 'medium',
+    });
+  });
+
+  it('reads settings stored before the model settings existed, with the defaults filled in', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(schemaSql);
+    db.prepare("insert into settings (key, value) values ('loopLimit', '7')").run();
+    expect(new Board(db).getSettings()).toEqual({ ...defaultSettings, loopLimit: 7 });
+  });
+
+  it('adds the effort column to an older database and reads its Agents with a null effort', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-old-board-'));
+    const file = path.join(dir, 'board.db');
+    try {
+      const old = new DatabaseSync(file);
+      // The agents table as it was before effort, with one Agent and a Starter that has no effort.
+      old.exec(schemaSql.replace('  effort text,\n', ''));
+      old.exec(`insert into channels (id, name, starter, created_at) values ('ch_1', 'build', '{"command":"/x","model":"opus"}', 'then');
+        insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, agent_id)
+          values ('th_1', 'ch_1', 'ada', '{}', '{"kind":"owner"}', 'then', 'then', 'home', 'ag_1');
+        insert into agents (id, name, channel_id, home_thread_id, project_folder, model, status, created_at)
+          values ('ag_1', 'ada', 'ch_1', 'th_1', 'C:\\code', 'sonnet', 'idle', 'then');`);
+      old.close();
+
+      const board = openBoard(file);
+      expect(board.getAgent('ag_1' as AgentId)).toMatchObject({ model: 'sonnet', effort: null });
+      expect(board.getChannel('ch_1' as ChannelId)?.starter).toEqual({ command: '/x', model: 'opus', effort: null });
+      board.close();
+      openBoard(file).close(); // opening again leaves the column alone
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
 describe('snapshot', () => {
   it('returns everything plus the latest event seq', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
     const guest = board.registerGuest('g');
     const snapshot = board.snapshot();
 
@@ -331,9 +376,9 @@ describe('a file database', () => {
     const file = path.join(folder, 'board.sqlite');
 
     const first = openBoard(file);
-    const channel = first.createChannel({ name: 'build', starter: { command: '/x', model: 'opus' } });
+    const channel = first.createChannel({ name: 'build', starter: { command: '/x', model: 'opus', effort: null } });
     const thread = first.createThread({ channelId: channel.id, author: owner, markdown: 'Remember me', labels: { a: 'b' } });
-    const agent = first.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const agent = first.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
     first.updateSettings({ loopLimit: 7 });
     const seq = first.latestSeq();
     first.close();

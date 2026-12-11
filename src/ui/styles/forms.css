@@ -42,6 +42,16 @@
   gap: var(--space-1);
 }
 
+.form-row {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.form-row label {
+  flex: 1;
+  min-width: 0;
+}
+
 .form-actions {
   display: flex;
   justify-content: flex-end;

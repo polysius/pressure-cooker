@@ -3,6 +3,7 @@ import type { Channel } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
 import { Dialog } from './Dialog';
+import { EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
 
 interface ChannelFormProps {
   /** The Channel to edit, or null to create one. */
@@ -16,6 +17,7 @@ export function ChannelForm({ channel, onClose }: ChannelFormProps) {
   const [projectFolder, setProjectFolder] = useState(channel?.projectFolder ?? '');
   const [command, setCommand] = useState(channel?.starter?.command ?? '');
   const [model, setModel] = useState(channel?.starter?.model ?? '');
+  const [effort, setEffort] = useState<EffortChoice>(channel?.starter?.effort ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,7 +28,7 @@ export function ChannelForm({ channel, onClose }: ChannelFormProps) {
     const input = {
       name: name.trim().replace(/^#+/, ''),
       projectFolder: projectFolder.trim() || null,
-      starter: command.trim() ? { command: command.trim(), model: model.trim() || null } : null,
+      starter: command.trim() ? { command: command.trim(), model: model.trim() || null, effort: effortFromChoice(effort) } : null,
     };
     try {
       const saved = channel ? await api.updateChannel(channel.id, input) : await api.createChannel(input);
@@ -62,15 +64,21 @@ export function ChannelForm({ channel, onClose }: ChannelFormProps) {
             placeholder="/pstack:poteto-mode"
           />
         </label>
-        <label>
-          Starter model
-          <input
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-            placeholder="default"
-            disabled={command.trim() === ''}
-          />
-        </label>
+        <div className="form-row">
+          <label>
+            Starter model
+            <input
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+              placeholder="Board default"
+              disabled={command.trim() === ''}
+            />
+          </label>
+          <label>
+            Starter effort
+            <EffortSelect value={effort} onChange={setEffort} label="Starter effort" />
+          </label>
+        </div>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="form-actions">
           <button type="button" onClick={onClose}>Cancel</button>

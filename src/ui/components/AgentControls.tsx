@@ -6,6 +6,7 @@ import { useBoard } from '../board/BoardProvider';
 import { channelLabel } from '../board/names';
 import { sortedChannels } from '../board/state';
 import type { AgentPrefill } from './NewAgentForm';
+import { DEFAULT_EFFORT, EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
 import { StatusDot, statusLabel } from './StatusDot';
 
 const MODEL_CHOICES = ['opus', 'sonnet', 'haiku'];
@@ -19,7 +20,7 @@ interface AgentControlsProps {
   onHandOff: (prefill: AgentPrefill) => void;
 }
 
-/** The Home thread header's Agent half: status, model, Project folder, Channel, Stop, End, Hand off. */
+/** The Home thread header's Agent half: status, model, effort, Project folder, Channel, Stop, End, Hand off. */
 export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: AgentControlsProps) {
   const { state } = useBoard();
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +59,9 @@ export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: Age
           <StatusDot status={agent.status} /> {statusLabel(agent.status)}
         </dd>
         <dt>Model</dt>
-        <dd>{agent.model ?? 'default'}</dd>
+        <dd>{agent.model ?? 'Claude Code default'}</dd>
+        <dt>Effort</dt>
+        <dd>{agent.effort ?? 'Claude Code default'}</dd>
         <dt>Project folder</dt>
         <dd>{agent.projectFolder}</dd>
         <dt>Channel</dt>
@@ -75,7 +78,7 @@ export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: Age
         {agent.status !== 'working' && channel && (
           <button type="button" disabled={busy} onClick={() => void run(handOff)}>Hand off</button>
         )}
-        <ModelPicker key={agent.model ?? DEFAULT_MODEL} agent={agent} busy={busy} run={run} />
+        <ModelPicker key={`${agent.model}/${agent.effort}`} agent={agent} busy={busy} run={run} />
       </div>
 
       {heldDeliveries > 0 && (
@@ -98,9 +101,10 @@ function ModelPicker({ agent, busy, run }: ModelPickerProps) {
   const known = agent.model === null || MODEL_CHOICES.includes(agent.model);
   const [choice, setChoice] = useState(agent.model === null ? DEFAULT_MODEL : known ? agent.model : OTHER_MODEL);
   const [typed, setTyped] = useState(known ? '' : (agent.model ?? ''));
+  const [effort, setEffort] = useState<EffortChoice>(agent.effort ?? DEFAULT_EFFORT);
 
   const chosenModel = choice === OTHER_MODEL ? typed.trim() : choice;
-  const unchanged = chosenModel === (agent.model ?? DEFAULT_MODEL);
+  const unchanged = chosenModel === (agent.model ?? DEFAULT_MODEL) && effort === (agent.effort ?? DEFAULT_EFFORT);
   const canSave = !busy && !unchanged && (choice !== OTHER_MODEL || chosenModel !== '');
 
   return (
@@ -108,13 +112,18 @@ function ModelPicker({ agent, busy, run }: ModelPickerProps) {
       className="model-picker"
       onSubmit={(event) => {
         event.preventDefault();
-        void run(() => api.setAgentModel(agent.id, chosenModel === DEFAULT_MODEL ? null : chosenModel));
+        void run(() =>
+          api.setAgentChoice(agent.id, {
+            model: chosenModel === DEFAULT_MODEL ? null : chosenModel,
+            effort: effortFromChoice(effort),
+          }),
+        );
       }}
     >
       <label>
         Model
         <select value={choice} onChange={(event) => setChoice(event.target.value)}>
-          <option value={DEFAULT_MODEL}>default</option>
+          <option value={DEFAULT_MODEL}>Claude Code default</option>
           {MODEL_CHOICES.map((name) => (
             <option key={name} value={name}>{name}</option>
           ))}
@@ -124,7 +133,11 @@ function ModelPicker({ agent, busy, run }: ModelPickerProps) {
       {choice === OTHER_MODEL && (
         <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="model name" aria-label="Model name" />
       )}
-      <button type="submit" disabled={!canSave}>Set model</button>
+      <label>
+        Effort
+        <EffortSelect value={effort} onChange={setEffort} />
+      </label>
+      <button type="submit" disabled={!canSave}>Set model and effort</button>
       <span className="hint">Applies at the next Message.</span>
     </form>
   );

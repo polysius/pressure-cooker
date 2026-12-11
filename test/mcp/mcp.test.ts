@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 function newAgent(name: string): Agent {
-  return board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null });
+  return board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null, effort: null });
 }
 
 async function connect(who: Identity, api: JankoApi): Promise<Client> {

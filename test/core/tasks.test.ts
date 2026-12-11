@@ -7,7 +7,7 @@ import { agentAuthor, newBoardWithChannel, owner } from './helpers';
 function setup() {
   const { board, channel } = newBoardWithChannel();
   const agent = (name: string): Agent =>
-    board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
   const task = (title: string, extra: { dependsOn?: ThreadId[]; labels?: Record<string, string>; assignee?: AgentId } = {}) =>
     board.createTask({ channelId: channel.id, author: owner, title, markdown: `Do ${title}`, ...extra });
   return { board, channel, agent, task };
@@ -461,7 +461,7 @@ describe('starting an Agent on a Task', () => {
   it('claims the Task in the same step that creates the Agent', () => {
     const { board, channel, task } = setup();
     const a = task('A');
-    const ada = board.createAgent({ name: 'ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, startedOnTask: a.id });
+    const ada = board.createAgent({ name: 'ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null, startedOnTask: a.id });
     expect(ada.startedOnTask).toBe(a.id);
     expect(stateOf(board, a.id)).toEqual({ state: 'claimed', claimedBy: ada.id });
   });
@@ -473,7 +473,7 @@ describe('starting an Agent on a Task', () => {
     const beforeAgents = board.listAgents().length;
     const beforeThreads = board.listThreads().length;
 
-    const refused = refusal(() => board.createAgent({ name: 'late', channelId: channel.id, projectFolder: 'C:\\code', model: null, startedOnTask: taken.id }));
+    const refused = refusal(() => board.createAgent({ name: 'late', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null, startedOnTask: taken.id }));
 
     expect(refused).toEqual({ code: 'conflict', message: 'This Task is Claimed by first.' });
     expect(board.listAgents()).toHaveLength(beforeAgents);

@@ -13,6 +13,7 @@ import type {
   Channel,
   ChannelId,
   Delivery,
+  Effort,
   Guest,
   GuestId,
   Labels,
@@ -40,7 +41,7 @@ import {
   taskStatusColumns,
   threadFromRow,
 } from './rows';
-import { schemaSql } from './schema';
+import { addedColumns, schemaSql } from './schema';
 import { decide, noteFor, type TaskCommand } from './tasks';
 
 export type BoardErrorCode = 'not-found' | 'conflict' | 'invalid' | 'forbidden';
@@ -77,6 +78,7 @@ export interface CreateAgentInput {
   channelId: ChannelId;
   projectFolder: string;
   model: string | null;
+  effort: Effort | null;
   handedOffFrom?: AgentId | undefined;
   startedOnTask?: ThreadId | undefined;
 }
@@ -140,8 +142,8 @@ const DEFAULT_CHANNELS_SEEDED = 'default_channels_seeded';
 /** The Channels of the Owner's workflow: grill an idea into docs, then Hand off to build it. */
 const defaultChannels: readonly { name: string; starter: Starter | null }[] = [
   { name: 'general', starter: null },
-  { name: 'grill-me', starter: { command: '/grill-with-docs', model: null } },
-  { name: 'build', starter: { command: '/pstack:poteto-mode', model: null } },
+  { name: 'grill-me', starter: { command: '/grill-with-docs', model: null, effort: null } },
+  { name: 'build', starter: { command: '/pstack:poteto-mode', model: null, effort: null } },
 ];
 
 function newId(prefix: 'ch' | 'th' | 'msg' | 'ag' | 'gu'): string {
@@ -190,11 +192,20 @@ function requireName(name: string, what: string): string {
   return trimmed;
 }
 
+function addMissingColumns(db: DatabaseSync): void {
+  for (const { table, column, type } of addedColumns) {
+    const present = db.prepare(`pragma table_info(${table})`).all().some((info) => info.name === column);
+    // The names come from `addedColumns`, never from input.
+    if (!present) db.exec(`alter table ${table} add column ${column} ${type}`);
+  }
+}
+
 export function openBoard(path: string): Board {
   const db = new DatabaseSync(path);
   if (path !== ':memory:') db.exec('pragma journal_mode = wal');
   db.exec('pragma foreign_keys = on');
   db.exec(schemaSql);
+  addMissingColumns(db);
   return new Board(db);
 }
 
@@ -844,9 +855,9 @@ export class Board {
       });
       this.db
         .prepare(
-          `insert into agents (id, name, channel_id, home_thread_id, project_folder, model, status,
+          `insert into agents (id, name, channel_id, home_thread_id, project_folder, model, effort, status,
                                handed_off_from, started_on_task, created_at)
-           values (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
+           values (?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
         )
         .run(
           id,
@@ -855,6 +866,7 @@ export class Board {
           home.id,
           input.projectFolder,
           input.model,
+          input.effort,
           input.handedOffFrom ?? null,
           input.startedOnTask ?? null,
           now,
@@ -884,8 +896,16 @@ export class Board {
     return this.updateAgent(id, 'session_id', sessionId);
   }
 
-  setAgentModel(id: AgentId, model: string | null): Agent {
-    return this.updateAgent(id, 'model', model);
+  /** Changes the model, the effort or both, as one change the engine applies at the Agent's next Message. */
+  setAgentChoice(id: AgentId, patch: { model?: string | null | undefined; effort?: Effort | null | undefined }): Agent {
+    return this.write(() => {
+      this.requireAgent(id);
+      if (patch.model !== undefined) this.db.prepare('update agents set model = ? where id = ?').run(patch.model, id);
+      if (patch.effort !== undefined) this.db.prepare('update agents set effort = ? where id = ?').run(patch.effort, id);
+      const agent = this.requireAgent(id);
+      this.append({ type: 'agent', agent });
+      return agent;
+    });
   }
 
   /** The Owner ends the Agent: it becomes Ended and every Claim it holds is released, in one transaction. */
@@ -913,13 +933,13 @@ export class Board {
     }
   }
 
-  private updateAgent(id: AgentId, column: 'status' | 'session_id' | 'model', value: string | null): Agent {
+  private updateAgent(id: AgentId, column: 'status' | 'session_id', value: string | null): Agent {
     return this.write(() => this.storeAgentColumn(id, column, value));
   }
 
-  private storeAgentColumn(id: AgentId, column: 'status' | 'session_id' | 'model', value: string | null): Agent {
+  private storeAgentColumn(id: AgentId, column: 'status' | 'session_id', value: string | null): Agent {
     this.requireAgent(id);
-    // `column` is one of three literals above, never caller input.
+    // `column` is one of two literals above, never caller input.
     this.db.prepare(`update agents set ${column} = ? where id = ?`).run(value, id);
     const agent = this.requireAgent(id);
     this.append({ type: 'agent', agent });

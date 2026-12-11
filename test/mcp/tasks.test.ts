@@ -26,7 +26,7 @@ afterEach(async () => {
   board.close();
 });
 
-const newAgent = (name: string): Agent => board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null });
+const newAgent = (name: string): Agent => board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null, effort: null });
 
 async function connect(who: Identity, api: JankoApi): Promise<Client> {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();

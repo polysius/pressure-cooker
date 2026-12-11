@@ -1,6 +1,6 @@
 // Every request body and query is parsed here, at the boundary, before it reaches the Board.
 import { z } from 'zod';
-import { agentIdSchema, channelIdSchema, labelsSchema, settingsSchema, starterSchema, threadIdSchema } from '../core/codec';
+import { agentIdSchema, channelIdSchema, effortSchema, labelsSchema, settingsSchema, starterSchema, threadIdSchema } from '../core/codec';
 import { taskStates } from '../core/tasks';
 
 const nonEmpty = z.string().trim().min(1);
@@ -45,7 +45,9 @@ export const createAgentBody = z
     channelId: channelIdSchema,
     projectFolder: nonEmpty.optional(),
     brief: nonEmpty,
+    /** Left out, the model comes from the Channel's Starter, then the default settings. Null is Claude Code's default. */
     model: nonEmpty.nullable().optional(),
+    effort: effortSchema.nullable().optional(),
     /** "Start Agent on this task": the new Agent claims this Task. */
     startedOnTask: threadIdSchema.optional(),
     /** Hand off: the finished Agent this one continues from. Its Home thread notes it. */
@@ -53,8 +55,11 @@ export const createAgentBody = z
   })
   .strict();
 
-/** A null model means the Owner's Claude Code default. */
-export const patchAgentBody = z.object({ model: nonEmpty.nullable() }).strict();
+/** A null model or effort means Claude Code's default. At least one of the two must be given. */
+export const patchAgentBody = z
+  .object({ model: nonEmpty.nullable().optional(), effort: effortSchema.nullable().optional() })
+  .strict()
+  .refine((patch) => patch.model !== undefined || patch.effort !== undefined, 'give a model, an effort or both');
 
 const taskFields = {
   title: nonEmpty,

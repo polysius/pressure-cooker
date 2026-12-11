@@ -22,10 +22,15 @@ export type Author =
   | { kind: 'guest'; guestId: GuestId }
   | { kind: 'janko' };
 
-/** A slash command, and optionally a model, put in front of every new Agent's brief in a Channel. */
+/** How much thinking `claude --effort` is asked for. */
+export const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof efforts)[number];
+
+/** A slash command, and optionally a model and an effort, put in front of every new Agent's brief in a Channel. */
 export interface Starter {
   command: string;
   model: string | null;
+  effort: Effort | null;
 }
 
 export interface Channel {
@@ -107,6 +112,8 @@ export interface Agent {
   projectFolder: string;
   /** null means the Owner's Claude Code default. */
   model: string | null;
+  /** null means Claude Code's own default effort. */
+  effort: Effort | null;
   /** The Claude Code session id, known after the first turn starts. Resuming uses it. */
   sessionId: string | null;
   status: AgentStatus;
@@ -128,9 +135,22 @@ export interface Settings {
   loopLimit: number;
   /** Minutes an Agent may stay Idle before its process stops. */
   idleTimeoutMinutes: number;
+  /** What a new Agent runs on when neither the request nor its Channel's Starter says. */
+  defaultModel: string;
+  defaultEffort: Effort;
+  /** What an Agent is told to run its coding subagents on. Its decision-making subagents use the default pair. */
+  codingModel: string;
+  codingEffort: Effort;
 }
 
-export const defaultSettings: Settings = { loopLimit: 20, idleTimeoutMinutes: 30 };
+export const defaultSettings: Settings = {
+  loopLimit: 20,
+  idleTimeoutMinutes: 30,
+  defaultModel: 'opus',
+  defaultEffort: 'xhigh',
+  codingModel: 'sonnet',
+  codingEffort: 'medium',
+};
 
 /**
  * A Delivery is a Message handed to an Agent's session. The board core decides and records Deliveries;

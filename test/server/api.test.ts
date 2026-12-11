@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { openBoard, type Board } from '../../src/core/board';
-import type { LoggedEvent } from '../../src/core/model';
+import { defaultSettings, type LoggedEvent } from '../../src/core/model';
 import { startServer, type RunningServer } from '../../src/server/server';
 
 let board: Board;
@@ -155,7 +155,7 @@ describe('identity', () => {
 
   it('attributes requests to an Agent or a Guest named in the header', async () => {
     const channel = await newChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const guest = (await call('POST', '/api/guests', { name: 'g' })).json;
 
     const asAgent = await call('POST', `/api/threads/${agent.homeThreadId}/messages`, { markdown: 'hi' }, { 'X-Janko-As': agent.id });
@@ -173,7 +173,7 @@ describe('identity', () => {
 
   it('records Deliveries caused by an API post', async () => {
     const channel = await newChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     await call('POST', `/api/threads/${agent.homeThreadId}/messages`, { markdown: 'do it' });
     expect(board.pendingDeliveries(agent.id)).toHaveLength(1);
   });
@@ -190,8 +190,8 @@ describe('guests and settings', () => {
   });
 
   it('reads and patches settings', async () => {
-    expect(await call('GET', '/api/settings')).toEqual({ status: 200, json: { loopLimit: 20, idleTimeoutMinutes: 30 } });
-    expect(await call('PATCH', '/api/settings', { loopLimit: 3 })).toEqual({ status: 200, json: { loopLimit: 3, idleTimeoutMinutes: 30 } });
+    expect(await call('GET', '/api/settings')).toEqual({ status: 200, json: defaultSettings });
+    expect(await call('PATCH', '/api/settings', { loopLimit: 3 })).toEqual({ status: 200, json: { ...defaultSettings, loopLimit: 3 } });
     expect((await call('GET', '/api/settings')).json.loopLimit).toBe(3);
   });
 
@@ -199,6 +199,20 @@ describe('guests and settings', () => {
     expect((await call('PATCH', '/api/settings', { idleTimeoutMinutes: 1440 })).status).toBe(200);
     expect((await call('PATCH', '/api/settings', { idleTimeoutMinutes: 1441 })).status).toBe(400);
     expect((await call('GET', '/api/settings')).json.idleTimeoutMinutes).toBe(1440);
+  });
+
+  it('patches the model settings', async () => {
+    const patch = { defaultModel: 'sonnet', defaultEffort: 'high', codingModel: 'haiku', codingEffort: 'low' };
+    expect(await call('PATCH', '/api/settings', patch)).toEqual({ status: 200, json: { ...defaultSettings, ...patch } });
+    expect((await call('GET', '/api/settings')).json).toMatchObject(patch);
+  });
+
+  it('answers 400 for an invalid effort or a blank model', async () => {
+    expect((await call('PATCH', '/api/settings', { defaultEffort: 'ultra' })).status).toBe(400);
+    expect((await call('PATCH', '/api/settings', { codingEffort: null })).status).toBe(400);
+    expect((await call('PATCH', '/api/settings', { defaultModel: '  ' })).status).toBe(400);
+    expect((await call('PATCH', '/api/settings', { codingModel: 5 })).status).toBe(400);
+    expect((await call('GET', '/api/settings')).json).toEqual(defaultSettings);
   });
 
   it('answers 400 for bad settings', async () => {

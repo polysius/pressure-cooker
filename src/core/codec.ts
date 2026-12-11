@@ -1,7 +1,7 @@
 // Zod schemas for the JSON stored in database columns and sent over the API.
 // Ids come out branded, so parsed values fit the model types without casts.
 import { z } from 'zod';
-import type { AgentId, ChannelId, GuestId, MessageId, ThreadId } from './model';
+import { efforts, type AgentId, type ChannelId, type GuestId, type MessageId, type ThreadId } from './model';
 
 export const channelIdSchema = z.string().transform((s) => s as ChannelId);
 export const threadIdSchema = z.string().transform((s) => s as ThreadId);
@@ -45,7 +45,14 @@ export const taskSchema = z.object({
   dependsOn: z.array(threadIdSchema),
 });
 
-export const starterSchema = z.object({ command: z.string(), model: z.string().nullable() });
+export const effortSchema = z.enum(efforts);
+
+// Starters stored before effort existed have no effort, so a missing one reads as null.
+export const starterSchema = z.object({
+  command: z.string(),
+  model: z.string().nullable(),
+  effort: effortSchema.nullable().default(null),
+});
 
 export const labelsSchema = z.record(z.string(), z.string());
 
@@ -53,4 +60,8 @@ export const settingsSchema = z.object({
   loopLimit: z.number().int().min(1),
   // A day. Node's timers fire at once past about 24 days, which would stop an Agent's process as soon as it went Idle.
   idleTimeoutMinutes: z.number().int().min(1).max(1440),
+  defaultModel: z.string().trim().min(1),
+  defaultEffort: effortSchema,
+  codingModel: z.string().trim().min(1),
+  codingEffort: effortSchema,
 });
