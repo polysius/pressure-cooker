@@ -21,7 +21,13 @@ const DEFAULT_PORT = 4317;
 let mainWindow: BrowserWindow | null = null;
 
 function createWindow(url: string): void {
-  mainWindow = new BrowserWindow({ width: 1280, height: 820, title: 'Janko' });
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    title: 'Janko',
+    // __dirname is dist/, so the icon sits one folder up. scripts/make-icon.mjs draws it.
+    icon: path.join(__dirname, '..', 'build', 'icon.ico'),
+  });
   void mainWindow.loadURL(url);
 }
 
