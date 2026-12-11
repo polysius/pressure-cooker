@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { defaultSettings, type Channel, type Thread } from '../../core/model';
 import { api } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
-import { modelChoiceFromModel, modelFromChoice, type ModelChoice } from '../board/modelChoice';
+import { followDefaults, type ComposerChoice } from '../board/composerChoice';
+import { modelFromChoice, type ModelChoice } from '../board/modelChoice';
 import { authorName, channelLabel, formatTime } from '../board/names';
 import { agentOfThread, threadsInChannel } from '../board/state';
 import { Composer } from './Composer';
@@ -19,9 +20,14 @@ interface ChannelPaneProps {
 export function ChannelPane({ channel, onEdit }: ChannelPaneProps) {
   const { state, dispatch } = useBoard();
   const settings = state.settings ?? { ...defaultSettings, rootFolder: '' };
-  // Each send passes these. They only matter when the Message mentions @janko, and start from the Board's defaults.
-  const [model, setModel] = useState<ModelChoice>(modelChoiceFromModel(settings.defaultModel));
-  const [effort, setEffort] = useState<EffortChoice>(settings.defaultEffort);
+  // Each send passes these. They only matter when the Message mentions @janko. They start from the Settings defaults,
+  // and a change to those defaults replaces the Owner's choice.
+  const [choice, setChoice] = useState<ComposerChoice>(() => followDefaults(null, settings));
+  const current = followDefaults(choice, settings);
+  if (current !== choice) setChoice(current);
+  const { model, effort } = current;
+  const setModel = (next: ModelChoice) => setChoice({ ...current, model: next });
+  const setEffort = (next: EffortChoice) => setChoice({ ...current, effort: next });
   const threads = threadsInChannel(state, channel.id);
 
   const startThread = async (markdown: string) => {
