@@ -15,29 +15,28 @@ export type Seq = Brand<number, 'Seq'>;
 /** ISO 8601 timestamp. */
 export type Timestamp = string;
 
-/** Who wrote a Message or made a change. `janko` is Pressure Cooker itself, for plain notes such as an expired sign-in. */
+/**
+ * Who wrote a Message or made a change. `app` is Pressure Cooker itself, for Notices such as an expired sign-in.
+ * It is not called `janko`, because every Agent is called @janko.
+ */
 export type Author =
   | { kind: 'owner' }
   | { kind: 'agent'; agentId: AgentId }
   | { kind: 'guest'; guestId: GuestId }
-  | { kind: 'janko' };
+  | { kind: 'app' };
 
 /** How much thinking `claude --effort` is asked for. */
 export const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof efforts)[number];
 
-/** A slash command, and optionally a model and an effort, put in front of every new Agent's brief in a Channel. */
-export interface Starter {
-  command: string;
-  model: string | null;
-  effort: Effort | null;
-}
+/** The name every Agent has. The Owner writes @janko to start one, and Agents are told apart by their Thread. */
+export const AGENT_NAME = 'janko';
 
 export interface Channel {
   id: ChannelId;
   name: string;
-  projectFolder: string | null;
-  starter: Starter | null;
+  /** The Channel folder's name inside the root folder. Fixed when the Channel is created, so renaming changes only the label. */
+  folderName: string;
   createdAt: Timestamp;
 }
 
@@ -67,10 +66,16 @@ export interface Task {
   dependsOn: readonly ThreadId[];
 }
 
-/** The kind of a Thread decides Delivery: see delivery rules in the design doc. A Home thread is never a Task. */
+/**
+ * The kind of a Thread decides Delivery.
+ * - `note`: a Thread with no Agent. Nothing is delivered from it.
+ * - `agent`: a Thread with an Agent. `agentId` is its current Agent, which every reply goes to. A Fresh session
+ *   replaces it. `folder` is the absolute path of the Thread folder the Agent works in.
+ * - `task`: a Task, delivered to the Agent holding its Claim. Hidden from the UI since 1.2.0, kept for the later PR automation.
+ */
 export type ThreadKind =
-  | { kind: 'plain' }
-  | { kind: 'home'; agentId: AgentId }
+  | { kind: 'note' }
+  | { kind: 'agent'; agentId: AgentId; folder: string }
   | { kind: 'task'; task: Task };
 
 export type Thread = {
@@ -86,13 +91,13 @@ export type Thread = {
 
 /**
  * What a Message carries. Only `text` is a Message in the glossary's sense and only `text` is ever Delivered.
- * `tool` is one tool call an Agent made, shown collapsed in its Home thread; its output arrives later.
- * `note` is a one-line notice from Pressure Cooker, such as a status change or a Hand-off.
+ * `tool` is one tool call an Agent made, shown collapsed in its Thread; its output arrives later.
+ * `notice` is a one-line Notice from Pressure Cooker, such as a status change. It is not called `note`, because a Note is a Thread.
  */
 export type MessageBody =
   | { kind: 'text'; markdown: string }
   | { kind: 'tool'; toolUseId: string; name: string; input: unknown; output: string | null; isError: boolean }
-  | { kind: 'note'; text: string };
+  | { kind: 'notice'; text: string };
 
 export interface Message {
   id: MessageId;
@@ -104,12 +109,14 @@ export interface Message {
 
 export type AgentStatus = 'working' | 'idle' | 'ended';
 
+/** An Agent works in its Thread's folder, which lives on the Thread so a Fresh session keeps it. */
 export interface Agent {
   id: AgentId;
+  /** AGENT_NAME for every Agent. Shown as @janko. */
   name: string;
   channelId: ChannelId;
-  homeThreadId: ThreadId;
-  projectFolder: string;
+  /** The Thread this Agent belongs to. It is that Thread's current Agent until a Fresh session replaces it. */
+  threadId: ThreadId;
   /** null means the Owner's Claude Code default. */
   model: string | null;
   /** null means Claude Code's own default effort. */
@@ -119,9 +126,12 @@ export interface Agent {
   status: AgentStatus;
   /** How many background subagents its process is running. The Agent stays Working while there are any. */
   backgroundTasks: number;
-  /** The Agent this one was handed off from, if any. */
-  handedOffFrom: AgentId | null;
-  /** The Task this Agent was started on with "Start Agent on this task", if any. */
+  /**
+   * The Owner's Message that started this Agent. When it was started in a Note, the Agent reads the Note's earlier
+   * Messages before it. null for a Fresh session, which waits for the Owner's next reply.
+   */
+  startMessageId: MessageId | null;
+  /** The Task this Agent was started on with "Start Agent on this task", if any. Kept for the Task code. */
   startedOnTask: ThreadId | null;
   createdAt: Timestamp;
 }
@@ -137,15 +147,20 @@ export interface Settings {
   loopLimit: number;
   /** Minutes an Agent may stay Idle before its process stops. */
   idleTimeoutMinutes: number;
-  /** What a new Agent runs on when neither the request nor its Channel's Starter says. */
+  /** What a new Agent runs on when the Owner's Message does not choose. */
   defaultModel: string;
   defaultEffort: Effort;
   /** What an Agent is told to run its coding subagents on. Its decision-making subagents use the default pair. */
   codingModel: string;
   codingEffort: Effort;
+  /**
+   * The root folder that holds every Channel folder. Its default depends on the machine, so it is not in
+   * `defaultSettings`: the Board is opened with it.
+   */
+  rootFolder: string;
 }
 
-export const defaultSettings: Settings = {
+export const defaultSettings: Omit<Settings, 'rootFolder'> = {
   loopLimit: 20,
   idleTimeoutMinutes: 30,
   defaultModel: 'opus',
