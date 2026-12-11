@@ -1,0 +1,39 @@
+// Zod schemas for the JSON stored in database columns and sent over the API.
+// Ids come out branded, so parsed values fit the model types without casts.
+import { z } from 'zod';
+import type { AgentId, ChannelId, GuestId, MessageId, ThreadId } from './model';
+
+export const channelIdSchema = z.string().transform((s) => s as ChannelId);
+export const threadIdSchema = z.string().transform((s) => s as ThreadId);
+export const messageIdSchema = z.string().transform((s) => s as MessageId);
+export const agentIdSchema = z.string().transform((s) => s as AgentId);
+export const guestIdSchema = z.string().transform((s) => s as GuestId);
+
+export const authorSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('owner') }),
+  z.object({ kind: z.literal('agent'), agentId: agentIdSchema }),
+  z.object({ kind: z.literal('guest'), guestId: guestIdSchema }),
+  z.object({ kind: z.literal('janko') }),
+]);
+
+export const messageBodySchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('text'), markdown: z.string() }),
+  z.object({
+    kind: z.literal('tool'),
+    toolUseId: z.string(),
+    name: z.string(),
+    input: z.unknown(),
+    output: z.string().nullable(),
+    isError: z.boolean(),
+  }),
+  z.object({ kind: z.literal('note'), text: z.string() }),
+]);
+
+export const starterSchema = z.object({ command: z.string(), model: z.string().nullable() });
+
+export const labelsSchema = z.record(z.string(), z.string());
+
+export const settingsSchema = z.object({
+  loopLimit: z.number().int().min(1),
+  idleTimeoutMinutes: z.number().int().min(1),
+});
