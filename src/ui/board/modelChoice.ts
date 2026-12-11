@@ -33,6 +33,7 @@ export function modelFromChoice(choice: ModelChoice): string | null {
   }
 }
 
+/** Whether two choices end up storing the same model, which is what decides if anything changed. */
 export function sameModelChoice(a: ModelChoice, b: ModelChoice): boolean {
-  return a.kind === b.kind && modelFromChoice(a) === modelFromChoice(b);
+  return modelFromChoice(a) === modelFromChoice(b);
 }

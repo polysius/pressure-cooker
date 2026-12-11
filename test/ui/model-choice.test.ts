@@ -44,6 +44,12 @@ describe('sameModelChoice', () => {
   it('compares the choice the Owner sees', () => {
     expect(sameModelChoice({ kind: 'default' }, { kind: 'default' })).toBe(true);
     expect(sameModelChoice({ kind: 'named', name: 'opus' }, { kind: 'named', name: 'sonnet' })).toBe(false);
-    expect(sameModelChoice({ kind: 'other', text: '' }, { kind: 'default' })).toBe(false);
+  });
+
+  it('compares the resulting model, so Other typed as opus is the named opus', () => {
+    expect(sameModelChoice({ kind: 'other', text: 'opus' }, { kind: 'named', name: 'opus' })).toBe(true);
+    expect(sameModelChoice({ kind: 'other', text: ' opus ' }, modelChoiceFromModel('opus'))).toBe(true);
+    expect(sameModelChoice({ kind: 'other', text: '' }, { kind: 'default' })).toBe(true);
+    expect(sameModelChoice({ kind: 'other', text: 'opus' }, { kind: 'named', name: 'sonnet' })).toBe(false);
   });
 });
