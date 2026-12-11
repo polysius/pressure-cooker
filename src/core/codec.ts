@@ -25,6 +25,8 @@ export const messageBodySchema = z.discriminatedUnion('kind', [
     input: z.unknown(),
     output: z.string().nullable(),
     isError: z.boolean(),
+    // Bodies stored before 1.3.1 have no parent.
+    parentToolUseId: z.string().nullable().default(null),
   }),
   z.object({ kind: z.literal('notice'), text: z.string() }),
   z.object({
@@ -57,6 +59,8 @@ export const effortSchema = z.enum(efforts);
 
 export const labelsSchema = z.record(z.string(), z.string());
 
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'A color is # and six hex digits.');
+
 export const settingsSchema = z.object({
   loopLimit: z.number().int().min(1),
   // A day. Node's timers fire at once past about 24 days, which would stop an Agent's process as soon as it went Idle.
@@ -67,6 +71,7 @@ export const settingsSchema = z.object({
   codingEffort: effortSchema,
   rootFolder: z.string().trim().min(1),
   // What an Agent writes to put a Thread in the Owner's Inbox. A whole word after the `@`, so it can sit in a pattern and in prose.
+  modeColors: z.object({ grilling: hexColor, building: hexColor, buildingSubagent: hexColor }).strict(),
   handle: z
     .string()
     .regex(/^@[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?$/, 'The Handle is @ and a name of letters, digits, _, . or -, starting with a letter or digit and not ending with . or -.'),

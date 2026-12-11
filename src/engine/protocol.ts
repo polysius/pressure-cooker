@@ -11,6 +11,9 @@ export type ClaudeOutput =
   | { kind: 'text'; text: string }
   | { kind: 'tool-use'; toolUseId: string; name: string; input: unknown }
   | { kind: 'tool-result'; toolUseId: string; output: string; isError: boolean }
+  /** A tool call a subagent made. Its text and thinking are not recorded. `parentToolUseId` is the call that started the subagent. */
+  | { kind: 'subagent-tool-use'; toolUseId: string; name: string; input: unknown; parentToolUseId: string }
+  | { kind: 'subagent-tool-result'; toolUseId: string; output: string; isError: boolean }
   | { kind: 'sign-in-failed'; text: string }
   /** Every background task the process has running now. A full snapshot, so it never drifts the way counting starts and ends would. */
   | { kind: 'background-tasks'; tasks: { id: string; description: string }[] }
@@ -67,7 +70,7 @@ const backgroundTasksLine = z.object({
 
 const resultLine = z.object({ is_error: z.boolean(), result: z.string().optional() });
 
-/** Parses one stdout line. Lines Pressure Cooker does not use, including a subagent's inner steps, give no output. */
+/** Parses one stdout line. Lines Pressure Cooker does not use, including a subagent's text, give no output. */
 export function parseOutputLine(line: string): ClaudeOutput[] {
   let json: unknown;
   try {
@@ -106,9 +109,12 @@ function parseBackgroundTasks(json: unknown): ClaudeOutput[] {
 
 function parseConversationLine(from: 'assistant' | 'user', json: unknown): ClaudeOutput[] {
   const parsed = conversationLine.safeParse(json);
-  if (!parsed.success || parsed.data.parent_tool_use_id) return [];
+  if (!parsed.success) return [];
   const { content } = parsed.data.message;
   const blocks = typeof content === 'string' ? [] : content;
+
+  const parentToolUseId = parsed.data.parent_tool_use_id;
+  if (parentToolUseId) return blocks.flatMap((block) => parseSubagentBlock(block, parentToolUseId));
 
   // An echo is never a reply: it is our own message coming back.
   if (from === 'user' && parsed.data.isReplay) {
@@ -129,6 +135,17 @@ function parseConversationLine(from: 'assistant' | 'user', json: unknown): Claud
     const text = blockText(block);
     return from === 'assistant' && text ? [{ kind: 'text', text }] : [];
   });
+}
+
+/** Only a subagent's tool calls and their results are kept. */
+function parseSubagentBlock(block: z.infer<typeof contentBlock>, parentToolUseId: string): ClaudeOutput[] {
+  if ('id' in block && block.type === 'tool_use') {
+    return [{ kind: 'subagent-tool-use', toolUseId: block.id, name: block.name, input: block.input, parentToolUseId }];
+  }
+  if ('tool_use_id' in block) {
+    return [{ kind: 'subagent-tool-result', toolUseId: block.tool_use_id, output: toolResultText(block.content), isError: block.is_error ?? false }];
+  }
+  return [];
 }
 
 function blockText(block: z.infer<typeof contentBlock>): string {

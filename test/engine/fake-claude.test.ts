@@ -27,7 +27,7 @@ function recordedTurns(name: string): ClaudeOutput[][] {
 
 const kinds = (turn: ClaudeOutput[]) =>
   turn.map((o) => {
-    if (o.kind === 'tool-result' || o.kind === 'turn-ended') return `${o.kind}:${o.isError}`;
+    if (o.kind === 'tool-result' || o.kind === 'subagent-tool-result' || o.kind === 'turn-ended') return `${o.kind}:${o.isError}`;
     return o.kind === 'background-tasks' ? `${o.kind}:${o.tasks.length}` : o.kind;
   });
 

@@ -483,12 +483,30 @@ export class AgentRunner {
         const message = this.board.postMessage({
           threadId: agent.threadId,
           author: { kind: 'agent', agentId: agent.id },
-          body: { kind: 'tool', toolUseId: output.toolUseId, name: output.name, input: output.input, output: null, isError: false },
+          body: { kind: 'tool', toolUseId: output.toolUseId, name: output.name, input: output.input, output: null, isError: false, parentToolUseId: null },
         });
         this.toolMessages.set(output.toolUseId, message.id);
         break;
       }
-      case 'tool-result': {
+      case 'subagent-tool-use': {
+        const message = this.board.postMessage({
+          threadId: agent.threadId,
+          author: { kind: 'agent', agentId: agent.id },
+          body: {
+            kind: 'tool',
+            toolUseId: output.toolUseId,
+            name: output.name,
+            input: output.input,
+            output: null,
+            isError: false,
+            parentToolUseId: output.parentToolUseId,
+          },
+        });
+        this.toolMessages.set(output.toolUseId, message.id);
+        break;
+      }
+      case 'tool-result':
+      case 'subagent-tool-result': {
         const messageId = this.toolMessages.get(output.toolUseId);
         if (messageId === undefined) break;
         this.toolMessages.delete(output.toolUseId);

@@ -101,9 +101,15 @@ describe('reading the Board', () => {
     const toolCall = board.postMessage({
       threadId: thread.id,
       author: { kind: 'agent', agentId: ada.id },
-      body: { kind: 'tool', toolUseId: 't1', name: 'Bash', input: { command: 'ls' }, output: null, isError: false },
+      body: { kind: 'tool', toolUseId: 't1', name: 'Bash', input: { command: 'ls' }, output: null, isError: false, parentToolUseId: null },
     });
     board.updateToolCall({ messageId: toolCall.id, output: 'a.txt', isError: false });
+    const subagentCall = board.postMessage({
+      threadId: thread.id,
+      author: { kind: 'agent', agentId: ada.id },
+      body: { kind: 'tool', toolUseId: 't2', name: 'Grep', input: { pattern: 'x' }, output: null, isError: false, parentToolUseId: 't1' },
+    });
+    board.updateToolCall({ messageId: subagentCall.id, output: 'b.txt', isError: false });
     const client = await asAgent(ada);
 
     const plain = await use(client, 'read_messages', { thread_id: thread.id });
@@ -119,6 +125,8 @@ describe('reading the Board', () => {
     const withTools = await use(client, 'read_messages', { thread_id: thread.id, include_tool_calls: true });
     expect(withTools.text).toContain('(tool call Bash): {"command":"ls"}');
     expect(withTools.text).toContain('=> a.txt');
+    expect(withTools.text).toMatch(/^  \u21b3 Grep .*: \{"pattern":"x"\}\n    => b\.txt$/m);
+    expect(plain.text).not.toContain('Grep');
 
     const latest = await use(client, 'read_messages', { thread_id: thread.id, limit: 1 });
     expect(latest.text).toContain('earlier messages not shown');

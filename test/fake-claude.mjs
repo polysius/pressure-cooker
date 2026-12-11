@@ -162,6 +162,12 @@ function launchBackgroundTask(ms, wakeDelayMs) {
   conversation('user', [{ tool_use_id: toolUseId, type: 'tool_result', content: [{ type: 'text', text: 'Async agent launched successfully.' }], is_error: false }]);
 
   setTimeout(() => {
+    // The subagent's own steps, which claude prints with the id of the call that started it. Its text is printed too.
+    const subagentToolId = nextToolId();
+    const subagentLine = (type, content) => conversation(type, content, { parent_tool_use_id: toolUseId });
+    subagentLine('assistant', [{ type: 'tool_use', id: subagentToolId, name: 'Bash', input: { command: `sleep ${ms}` } }]);
+    subagentLine('user', [{ tool_use_id: subagentToolId, type: 'tool_result', content: '(Bash completed with no output)', is_error: false }]);
+    subagentLine('assistant', [{ type: 'text', text: 'SUBDONE' }]);
     emit({ type: 'system', subtype: 'task_notification', task_id: taskId, tool_use_id: toolUseId, status: 'completed', summary: description });
     backgroundTasks.splice(0, backgroundTasks.length, ...backgroundTasks.filter((task) => task.task_id !== taskId));
     emitBackgroundTasks();

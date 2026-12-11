@@ -80,7 +80,7 @@ describe('decideDelivery (pure)', () => {
   });
 
   it('delivers only text bodies', () => {
-    const tool = { kind: 'tool' as const, toolUseId: 't', name: 'Read', input: {}, output: null, isError: false };
+    const tool = { kind: 'tool' as const, toolUseId: 't', name: 'Read', input: {}, output: null, isError: false, parentToolUseId: null };
     expect(decideDelivery(input({ body: tool }))).toEqual({ deliver: false });
     expect(decideDelivery(input({ body: { kind: 'notice', text: 'n' } }))).toEqual({ deliver: false });
   });
@@ -125,7 +125,7 @@ describe('Deliveries recorded by the Board', () => {
     const agent = newAgent(board, channel.id, 'Ada');
     const me = agentAuthor(agent.id);
     board.postMessage({ threadId: agent.threadId, author: me, body: text('thinking out loud') });
-    board.postMessage({ threadId: agent.threadId, author: me, body: { kind: 'tool', toolUseId: 't', name: 'Read', input: {}, output: null, isError: false } });
+    board.postMessage({ threadId: agent.threadId, author: me, body: { kind: 'tool', toolUseId: 't', name: 'Read', input: {}, output: null, isError: false, parentToolUseId: null } });
     board.postMessage({ threadId: agent.threadId, author: { kind: 'app' }, body: { kind: 'notice', text: 'Idle' } });
     expect(deliveriesOf(board, agent)).toEqual([]);
   });
