@@ -69,7 +69,12 @@ function formatMessage(message: Message, board: BoardView, includeToolCalls: boo
     case 'tool': {
       if (!includeToolCalls) return null;
       const output = body.output === null ? 'no result yet' : clip(body.output);
-      return `${who}, ${message.createdAt} (tool call ${body.name}): ${clip(JSON.stringify(body.input))}\n=> ${body.isError ? 'error: ' : ''}${output}`;
+      const result = `=> ${body.isError ? 'error: ' : ''}${output}`;
+      // A subagent's call hangs under the call that started it.
+      if (body.parentToolUseId !== null) {
+        return `  \u21b3 ${body.name} ${message.createdAt}: ${clip(JSON.stringify(body.input))}\n    ${result}`;
+      }
+      return `${who}, ${message.createdAt} (tool call ${body.name}): ${clip(JSON.stringify(body.input))}\n${result}`;
     }
   }
 }
