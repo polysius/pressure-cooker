@@ -1,3 +1,12 @@
+/** Also used to rebuild the table of a database from before `dropped`, so the two stay the same. */
+export const deliveriesTable = (ifNotExists: '' | 'if not exists '): string => `
+create table ${ifNotExists}deliveries (
+  id integer primary key autoincrement,
+  agent_id text not null references agents(id),
+  message_id text not null references messages(id),
+  state text not null check (state in ('pending', 'held', 'sent', 'dropped'))
+);`;
+
 // Created on every open; `if not exists` keeps it idempotent.
 export const schemaSql = `
 create table if not exists channels (
@@ -76,12 +85,7 @@ create table if not exists settings (
   value text not null
 );
 
-create table if not exists deliveries (
-  id integer primary key autoincrement,
-  agent_id text not null references agents(id),
-  message_id text not null references messages(id),
-  state text not null check (state in ('pending', 'held', 'sent'))
-);
+${deliveriesTable('if not exists ')}
 create index if not exists deliveries_by_agent on deliveries(agent_id, state, id);
 
 create table if not exists events (

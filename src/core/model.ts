@@ -157,8 +157,9 @@ export const defaultSettings: Settings = {
 /**
  * A Delivery is a Message handed to an Agent's session. The board core decides and records Deliveries;
  * the Agent engine sends `pending` ones and marks them `sent`. The loop guard parks them as `held`.
+ * Stop gives up the ones the Agent had not read as `dropped`, and a dropped Delivery is never sent.
  */
-export type DeliveryState = 'pending' | 'held' | 'sent';
+export type DeliveryState = 'pending' | 'held' | 'sent' | 'dropped';
 
 export interface Delivery {
   agentId: AgentId;

@@ -122,7 +122,7 @@ export class AgentEngine {
     if (this.unsubscribe === null) return; // shut down since the event was announced
     const { event } = logged;
     if (event.type === 'agent') {
-      this.runners.get(event.agent.id)?.recycleIfChoiceChanged();
+      this.runners.get(event.agent.id)?.noteChoiceChanged();
     } else if (event.type === 'message' && event.message.body.kind === 'text') {
       const thread = this.board.getThread(event.message.threadId);
       const targetId = thread && deliveryTargetId(thread);
