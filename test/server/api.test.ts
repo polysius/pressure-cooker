@@ -348,6 +348,12 @@ describe('request guard', () => {
     expect(await rawRequest('POST', route, { 'content-type': 'application/json; charset=utf-8' })).not.toBe(415);
   });
 
+  it('lets a bodyless command through without a content type', async () => {
+    const response = await fetch(server.url + '/api/channels', { method: 'POST' });
+    // Past the content-type rule, the missing body fails validation instead.
+    expect(response.status).toBe(400);
+  });
+
   it('refuses a WebSocket upgrade from a foreign Origin or Host', async () => {
     const foreign = new WebSocket(`ws://127.0.0.1:${server.port}/api/events/ws`, { origin: 'https://evil.example' });
     expect((await new Promise<Error>((resolve) => foreign.once('error', resolve))).message).toMatch(/403/);

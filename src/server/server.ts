@@ -201,6 +201,11 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     return result.data;
   }
 
+  function hasBody(req: http.IncomingMessage): boolean {
+    const length = req.headers['content-length'];
+    return req.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0');
+  }
+
   /** Loopback names only, which blocks cross-site requests and DNS rebinding. No Origin means a local process. */
   function isAllowedPeer(req: http.IncomingMessage): boolean {
     const { port } = server.address() as AddressInfo;
@@ -220,7 +225,8 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     const match = candidates.find((r) => r.method === method);
     if (!match) throw new HttpError(405, `${method} is not allowed on ${url.pathname}`);
 
-    if (['POST', 'PATCH', 'PUT'].includes(method) && !/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
+    // Bodyless commands such as Stop and End carry no content type. A browser's cross-site POST is refused by the Origin check.
+    if (hasBody(req) && !/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
       throw new HttpError(415, 'Content-Type must be application/json');
     }
 
