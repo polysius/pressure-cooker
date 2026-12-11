@@ -1,6 +1,7 @@
 // Every request body and query is parsed here, at the boundary, before it reaches the Board.
 import { z } from 'zod';
-import { channelIdSchema, labelsSchema, settingsSchema, starterSchema } from '../core/codec';
+import { agentIdSchema, channelIdSchema, labelsSchema, settingsSchema, starterSchema, threadIdSchema } from '../core/codec';
+import { taskStates } from '../core/tasks';
 
 const nonEmpty = z.string().trim().min(1);
 const notBlank = z.string().refine((text) => text.trim().length > 0, 'must not be blank');
@@ -45,11 +46,57 @@ export const createAgentBody = z
     projectFolder: nonEmpty.optional(),
     brief: nonEmpty,
     model: nonEmpty.nullable().optional(),
+    /** "Start Agent on this task": the new Agent claims this Task. */
+    startedOnTask: threadIdSchema.optional(),
   })
   .strict();
 
 /** A null model means the Owner's Claude Code default. */
 export const patchAgentBody = z.object({ model: nonEmpty.nullable() }).strict();
+
+const taskFields = {
+  title: nonEmpty,
+  /** The Task's first Message. A Task with only a title uses the title. */
+  markdown: notBlank.optional(),
+  labels: labelsSchema.optional(),
+  assignee: agentIdSchema.nullable().optional(),
+};
+
+export const createTaskBody = z
+  .object({ channelId: channelIdSchema, ...taskFields, dependsOn: z.array(threadIdSchema).optional() })
+  .strict();
+
+/** Each Task of a batch has a key. `dependsOn` names other keys of the batch or ids of existing Tasks. */
+export const createTasksBody = z
+  .object({
+    channelId: channelIdSchema,
+    tasks: z.array(z.object({ key: nonEmpty, ...taskFields, dependsOn: z.array(nonEmpty).optional() }).strict()),
+  })
+  .strict();
+
+export const convertToTaskBody = z
+  .object({ dependsOn: z.array(threadIdSchema).optional(), assignee: agentIdSchema.nullable().optional() })
+  .strict();
+
+export const tasksQuery = z.object({ channel: channelIdSchema.optional(), state: z.enum(taskStates).optional() });
+
+/** The Task commands that may carry a reason: block and fail. The others ignore it. */
+export const taskCommandBody = z.object({ reason: z.string().optional() }).strict();
+
+export const assigneePatchBody = z.object({ assignee: agentIdSchema.nullable() }).strict();
+
+export const MAX_CLAIM_WAIT_SECONDS = 600;
+
+export const claimNextBody = z
+  .object({
+    labels: labelsSchema.optional(),
+    waitSeconds: z
+      .number()
+      .min(0)
+      .default(0)
+      .transform((seconds) => Math.min(seconds, MAX_CLAIM_WAIT_SECONDS)),
+  })
+  .strict();
 
 export const MAX_WAIT_MS = 60_000;
 

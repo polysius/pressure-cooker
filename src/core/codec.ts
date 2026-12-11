@@ -29,6 +29,22 @@ export const messageBodySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('note'), text: z.string() }),
 ]);
 
+export const taskStatusSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('waiting') }),
+  z.object({ state: z.literal('ready') }),
+  z.object({ state: z.literal('claimed'), claimedBy: agentIdSchema }),
+  z.object({ state: z.literal('blocked'), claimedBy: agentIdSchema, reason: z.string() }),
+  z.object({ state: z.literal('completed') }),
+  z.object({ state: z.literal('failed'), reason: z.string().nullable() }),
+  z.object({ state: z.literal('canceled') }),
+]);
+
+export const taskSchema = z.object({
+  status: taskStatusSchema,
+  assignee: agentIdSchema.nullable(),
+  dependsOn: z.array(threadIdSchema),
+});
+
 export const starterSchema = z.object({ command: z.string(), model: z.string().nullable() });
 
 export const labelsSchema = z.record(z.string(), z.string());

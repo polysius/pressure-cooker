@@ -9,6 +9,7 @@ import {
   labelsSchema,
   messageBodySchema,
   messageIdSchema,
+  taskSchema,
   threadIdSchema,
 } from '../core/codec';
 import type { ChannelId, ThreadId } from '../core/model';
@@ -23,6 +24,8 @@ const threadSchema = z.object({
   createdBy: authorSchema,
   lastActivityAt: z.string(),
   kind: z.enum(['plain', 'home', 'task']),
+  /** Present when the Thread is a Task. */
+  task: taskSchema.optional(),
 });
 
 const messageSchema = z.object({
@@ -62,6 +65,16 @@ export type BoardView = z.infer<typeof stateSchema>;
 export type ThreadWithMessages = z.infer<typeof threadWithMessagesSchema>;
 export type EventsResult = z.infer<typeof eventsSchema>;
 
+/** One Task of a batch, as the API takes it. */
+export interface NewTask {
+  key: string;
+  title: string;
+  markdown?: string | undefined;
+  labels?: Record<string, string> | undefined;
+  dependsOn?: string[] | undefined;
+  assignee?: string | undefined;
+}
+
 /** The API refused a request, or could not be reached. The message is fit to show the Agent. */
 export class JankoApiError extends Error {}
 
@@ -98,6 +111,37 @@ export class JankoApi {
   /** `null` removes a label. */
   setLabels(threadId: ThreadId, patch: Record<string, string | null>): Promise<Thread> {
     return this.request('PATCH', `/api/threads/${encodeURIComponent(threadId)}/labels`, threadSchema, patch);
+  }
+
+  /** Creates the Tasks of a batch, in the order given. Each `dependsOn` names a key of the batch or an existing Task id. */
+  async createTasks(input: { channelId: ChannelId; tasks: readonly NewTask[] }): Promise<Thread[]> {
+    const body = { channelId: input.channelId, tasks: input.tasks };
+    return (await this.request('POST', '/api/tasks/batch', z.object({ tasks: z.array(threadSchema) }), body)).tasks;
+  }
+
+  async listTasks(filter: { channelId?: ChannelId | undefined; state?: string | undefined; label?: string | undefined }): Promise<Thread[]> {
+    const query = new URLSearchParams();
+    if (filter.channelId) query.set('channel', filter.channelId);
+    if (filter.state) query.set('state', filter.state);
+    if (filter.label) query.set('label', filter.label);
+    return (await this.request('GET', `/api/tasks?${query}`, z.object({ tasks: z.array(threadSchema) }))).tasks;
+  }
+
+  claimTask(taskId: ThreadId): Promise<Thread> {
+    return this.command(taskId, 'claim');
+  }
+
+  /** Waits up to `waitSeconds` (the server allows many minutes, but one call here stays within a minute) for a matching Ready Task. */
+  async claimNext(input: { labels?: Record<string, string> | undefined; waitSeconds: number; signal?: AbortSignal | undefined }): Promise<Thread | null> {
+    const body = { labels: input.labels, waitSeconds: input.waitSeconds };
+    const answer = await this.request('POST', '/api/tasks/claim-next', z.object({ task: threadSchema.nullable() }), body, input.signal);
+    return answer.task;
+  }
+
+  /** `reason` goes with `block` and `fail`. */
+  command(taskId: ThreadId, action: 'claim' | 'complete' | 'fail' | 'block' | 'release', reason?: string): Promise<Thread> {
+    const body = reason === undefined ? {} : { reason };
+    return this.request('POST', `/api/tasks/${encodeURIComponent(taskId)}/${action}`, threadSchema, body);
   }
 
   /** Events after `since`. Waits up to `waitMs` (the server allows at most a minute) when there are none yet. */

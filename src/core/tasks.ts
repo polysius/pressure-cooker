@@ -58,7 +58,7 @@ function reasonOf(command: TaskCommand): string | null {
   return command.action === 'fail' || command.action === 'block' ? command.reason : null;
 }
 
-const everyState: readonly TaskState[] = ['waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled'];
+export const taskStates = ['waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled'] as const satisfies readonly TaskState[];
 const unsettled: readonly TaskState[] = ['waiting', 'ready', 'claimed', 'blocked', 'failed'];
 
 export const transitions: readonly Transition[] = [
@@ -71,7 +71,7 @@ export const transitions: readonly Transition[] = [
   { action: 'release', from: ['claimed', 'blocked'], who: 'holder-or-janko', to: readyOrWaiting },
   { action: 'cancel', from: unsettled, who: 'owner', to: () => ({ state: 'canceled' }) },
   { action: 'reopen', from: ['completed', 'failed', 'canceled'], who: 'owner', to: readyOrWaiting },
-  { action: 'assign', from: everyState, who: 'owner', to: keep },
+  { action: 'assign', from: taskStates, who: 'owner', to: keep },
 ];
 
 const authorKindsOf: Record<Who, readonly Author['kind'][]> = {

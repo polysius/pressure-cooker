@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
-import { type Board, BoardError } from '../core/board';
+import { type Board, BoardError, type BoardErrorCode } from '../core/board';
 import type { AgentId, Author, ChannelId, GuestId, LoggedEvent, ThreadId } from '../core/model';
 import { type AgentControl, agentRoutes } from './agentRoutes';
 import {
@@ -19,6 +19,7 @@ import {
   updateChannelBody,
 } from './schemas';
 import { serveStatic } from './staticFiles';
+import { taskRoutes } from './taskRoutes';
 
 export interface StartServerOptions {
   board: Board;
@@ -59,6 +60,8 @@ export interface RequestContext {
   caller: Author;
   /** Parses the JSON body with a schema; 400 if it is missing, not JSON or does not fit. */
   body<T>(schema: ZodType<T>): Promise<T>;
+  /** Like `body`, but a request with no body at all is read as `{}`. For commands whose fields are all optional. */
+  optionalBody<T>(schema: ZodType<T>): Promise<T>;
   /** Parses the query string with a schema; 400 if it does not fit. */
   parseQuery<T>(schema: ZodType<T>): T;
   /** Resolves when the client goes away, so long polls can stop waiting. */
@@ -84,6 +87,13 @@ function route(method: string, path: string, handler: Handler): Route {
 }
 
 const ok = (body: unknown, status = 200): Reply => ({ status, body });
+
+const statusOfBoardError: Record<BoardErrorCode, number> = {
+  'not-found': 404,
+  conflict: 409,
+  invalid: 400,
+  forbidden: 403,
+};
 
 function describeZodError(error: ZodError): string {
   return error.issues.map((issue) => `${issue.path.join('.') || 'body'}: ${issue.message}`).join('; ');
@@ -176,10 +186,12 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     route('GET', '/api/settings', () => ok(board.getSettings())),
     route('PATCH', '/api/settings', async (ctx) => ok(board.updateSettings(await ctx.body(settingsPatchBody)))),
 
+    ...taskRoutes(board).map((r) => route(r.method, r.path, r.handler)),
     ...(options.agents ? agentRoutes(board, options.agents).map((r) => route(r.method, r.path, r.handler)) : []),
   ];
 
-  async function readJson(req: http.IncomingMessage): Promise<unknown> {
+  /** An empty body is `undefined` when it is allowed to be empty, and a 400 otherwise. */
+  async function readJson(req: http.IncomingMessage, allowEmpty = false): Promise<unknown> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of req) {
@@ -187,7 +199,10 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       if (size > MAX_BODY_BYTES) throw new HttpError(413, 'Request body is too large');
       chunks.push(chunk);
     }
-    if (size === 0) throw new HttpError(400, 'Request body is required');
+    if (size === 0) {
+      if (allowEmpty) return undefined;
+      throw new HttpError(400, 'Request body is required');
+    }
     try {
       return JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch {
@@ -243,6 +258,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       query: url.searchParams,
       caller: resolveCaller(req.headers['x-janko-as']),
       body: async (schema) => parseWith(schema, await readJson(req)),
+      optionalBody: async (schema) => parseWith(schema, (await readJson(req, true)) ?? {}),
       parseQuery: (schema) => parseWith(schema, Object.fromEntries(url.searchParams)),
       closed,
     });
@@ -252,7 +268,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     if (error instanceof HttpError) return { status: error.status, body: { error: error.message } };
     if (error instanceof ZodError) return { status: 400, body: { error: describeZodError(error) } };
     if (error instanceof BoardError) {
-      const status = error.code === 'not-found' ? 404 : error.code === 'conflict' ? 409 : 400;
+      const status = statusOfBoardError[error.code];
       return { status, body: { error: error.message } };
     }
     console.error('Unhandled API error', error);

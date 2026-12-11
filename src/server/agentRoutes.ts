@@ -47,11 +47,14 @@ export function agentRoutes(board: Board, control: AgentControl): RouteSpec[] {
         }
         if (!isDirectory(projectFolder)) throw new BoardError('invalid', `Project folder does not exist: ${projectFolder}`);
 
+        // With `startedOnTask` the Board claims the Task in the same transaction, so a Task that is not Ready,
+        // or that is assigned to someone else, refuses the whole request and no Agent is created.
         const agent = board.createAgent({
           name: body.name,
           channelId: channel.id,
           projectFolder,
           model: body.model ?? null,
+          startedOnTask: body.startedOnTask,
         });
         // The engine starts the Agent when it sees this Message's Delivery.
         board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'owner' }, body: { kind: 'text', markdown: body.brief } });
