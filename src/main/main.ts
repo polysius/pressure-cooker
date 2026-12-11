@@ -38,6 +38,16 @@ function openThread(threadId: string): void {
   void mainWindow.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`);
 }
 
+/** The Browse buttons reach this through POST /api/dialogs/folder, so the UI needs no preload or IPC (ADR 0003). */
+async function pickFolder(options: { title?: string; defaultPath?: string }): Promise<string | null> {
+  const parent = mainWindow ?? undefined;
+  // A dialog behind another window looks like a hang, so bring Janko forward first.
+  parent?.focus();
+  const dialogOptions = { ...options, properties: ['openDirectory' as const, 'createDirectory' as const] };
+  const result = parent ? await dialog.showOpenDialog(parent, dialogOptions) : await dialog.showOpenDialog(dialogOptions);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
 async function start(): Promise<RunningServer> {
   const dataDir = app.getPath('userData');
   const board = openBoard(path.join(dataDir, 'board.sqlite'));
@@ -53,7 +63,7 @@ async function start(): Promise<RunningServer> {
 
   // JANKO_PORT=0 lets the smoke test pick a free port without clashing with a running Janko.
   const port = process.env.JANKO_PORT === undefined ? DEFAULT_PORT : Number(process.env.JANKO_PORT);
-  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine });
+  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine, pickFolder });
   engine.start(server.url);
   // After the engine's own start-up changes, so only what happens from here on is announced.
   const stopWatching = watchBoard(board, showNotification);
