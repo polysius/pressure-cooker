@@ -194,7 +194,7 @@ describe('a board from 1.1.1', () => {
     expect(board.getThread('th_appmade' as ThreadId)).toMatchObject({ createdBy: { kind: 'app' } });
     // Everything else about the Messages is as it was.
     expect(board.getMessage('m_home2' as MessageId)).toMatchObject({ author: { kind: 'agent', agentId: 'ag_ada' }, body: { kind: 'text', markdown: 'hello owner' } });
-    expect(board.getMessage('m_tool' as MessageId)?.body).toMatchObject({ kind: 'tool', name: 'Read', output: null });
+    expect(board.getMessage('m_tool' as MessageId)?.body).toMatchObject({ kind: 'tool', name: 'Read', output: null, parentToolUseId: null });
     const raw = new DatabaseSync(file);
     expect(raw.prepare("select count(*) as n from messages where author like '%janko%' or body like '%\"note\"%'").get()).toEqual({ n: 0 });
     raw.close();

@@ -170,12 +170,12 @@ describe('tool calls', () => {
     const call = board.postMessage({
       threadId: agent.threadId,
       author: { kind: 'agent', agentId: agent.id },
-      body: { kind: 'tool', toolUseId: 'toolu_1', name: 'Read', input: { path: 'a.ts' }, output: null, isError: false },
+      body: { kind: 'tool', toolUseId: 'toolu_1', name: 'Read', input: { path: 'a.ts' }, output: null, isError: false, parentToolUseId: null },
     });
 
     const updated = board.updateToolCall({ messageId: call.id, output: 'file text', isError: true });
 
-    expect(updated.body).toEqual({ kind: 'tool', toolUseId: 'toolu_1', name: 'Read', input: { path: 'a.ts' }, output: 'file text', isError: true });
+    expect(updated.body).toEqual({ kind: 'tool', toolUseId: 'toolu_1', name: 'Read', input: { path: 'a.ts' }, output: 'file text', isError: true, parentToolUseId: null });
     expect(board.getMessage(call.id)).toEqual(updated);
     expect(board.eventsSince(0).at(-1)?.event).toEqual({ type: 'message', message: updated });
   });
@@ -187,7 +187,7 @@ describe('tool calls', () => {
       board.postMessage({
         threadId: agent.threadId,
         author: { kind: 'agent', agentId: agent.id },
-        body: { kind: 'tool', toolUseId, name: 'Read', input: {}, output, isError: false },
+        body: { kind: 'tool', toolUseId, name: 'Read', input: {}, output, isError: false, parentToolUseId: null },
       });
     const open = post('toolu_open', null);
     post('toolu_done', 'text');
@@ -667,5 +667,16 @@ describe('the Inbox', () => {
       expect(() => board.updateSettings({ handle: bad }), bad).toThrow();
     }
     expect(board.updateSettings({ handle: '@the.boss-1_x' }).handle).toBe('@the.boss-1_x');
+  });
+
+  it('stores the Mode colors as one value, from the defaults, and refuses a color that is not #rrggbb', () => {
+    const board = newBoard();
+    expect(board.getSettings().modeColors).toEqual({ grilling: '#3b82c4', building: '#c0392b', buildingSubagent: '#e08a80' });
+    for (const bad of ['red', '#fff', '#12345g', '3b82c4', '#3b82c4ff']) {
+      expect(() => board.updateSettings({ modeColors: { grilling: bad, building: '#c0392b', buildingSubagent: '#e08a80' } }), bad).toThrow();
+    }
+    const colors = { grilling: '#112233', building: '#AABBCC', buildingSubagent: '#445566' };
+    expect(board.updateSettings({ modeColors: colors }).modeColors).toEqual(colors);
+    expect(board.getSettings().modeColors).toEqual(colors);
   });
 });
