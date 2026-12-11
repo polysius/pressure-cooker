@@ -13,6 +13,12 @@ describe('changedSettings', () => {
     expect(changedSettings(current, { ...current, loopLimit: 5, rootFolder: 'D:\\Work' })).toEqual({ loopLimit: 5, rootFolder: 'D:\\Work' });
   });
 
+  it('sends the mode colors as one object, and only when one changed', () => {
+    expect(changedSettings(current, { ...current, modeColors: { ...current.modeColors } })).toEqual({});
+    const modeColors = { ...current.modeColors, building: '#112233' };
+    expect(changedSettings(current, { ...current, modeColors })).toEqual({ modeColors });
+  });
+
   it('sends everything when the Board has not sent its settings yet', () => {
     expect(changedSettings(null, current)).toEqual(current);
   });
