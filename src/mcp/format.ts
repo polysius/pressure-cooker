@@ -8,12 +8,20 @@ export function authorName(author: Author, board: BoardView): string {
     case 'owner':
       return 'the Owner';
     case 'agent':
-      return `${board.agents.find((a) => a.id === author.agentId)?.name ?? 'an Agent'} (Agent)`;
+      return agentLabel(author.agentId, board);
     case 'guest':
       return `${board.guests.find((g) => g.id === author.guestId)?.name ?? 'a Guest'} (Guest)`;
-    case 'janko':
+    case 'app':
       return 'Pressure Cooker';
   }
+}
+
+/** Every Agent is called @janko, so the Thread it belongs to tells them apart. */
+function agentLabel(agentId: string, board: BoardView): string {
+  const agent = board.agents.find((a) => a.id === agentId);
+  if (!agent) return 'an Agent';
+  const thread = board.threads.find((t) => t.id === agent.threadId);
+  return thread ? `@${agent.name} (thread "${thread.title}")` : `@${agent.name}`;
 }
 
 function channelName(channelId: string, board: BoardView): string {
@@ -27,15 +35,13 @@ function labelList(thread: Thread): string {
 
 export function formatChannels(channels: readonly Channel[]): string {
   if (channels.length === 0) return 'There are no channels yet.';
-  return channels
-    .map((c) => `#${c.name}  (id ${c.id})${c.projectFolder ? `  project folder: ${c.projectFolder}` : ''}`)
-    .join('\n');
+  return channels.map((c) => `#${c.name}  (id ${c.id})`).join('\n');
 }
 
 export function formatThreads(threads: readonly Thread[], channel: Channel, board: BoardView): string {
   if (threads.length === 0) return `No matching threads in #${channel.name}.`;
   const lines = threads.map((t) => {
-    const home = t.kind === 'home' ? '  (an Agent\'s Home thread)' : '';
+    const home = t.kind === 'agent' ? '  (has an Agent)' : '';
     return `${t.id}  "${t.title}"  by ${authorName(t.createdBy, board)}  last activity ${t.lastActivityAt}${labelList(t)}${home}`;
   });
   return [`Threads in #${channel.name}, oldest first:`, ...lines].join('\n');
@@ -54,8 +60,8 @@ function formatMessage(message: Message, board: BoardView, includeToolCalls: boo
   switch (body.kind) {
     case 'text':
       return `${who}, ${message.createdAt}:\n${body.markdown}`;
-    case 'note':
-      return `${who}, ${message.createdAt} (note): ${body.text}`;
+    case 'notice':
+      return `${who}, ${message.createdAt} (notice): ${body.text}`;
     case 'tool': {
       if (!includeToolCalls) return null;
       const output = body.output === null ? 'no result yet' : clip(body.output);

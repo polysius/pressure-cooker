@@ -1,5 +1,5 @@
 // How a Delivery is worded when it is written to an Agent's session.
-import type { Agent, type Author, type Channel, type Thread } from '../core/model';
+import type { Agent, Author, Channel, Thread } from '../core/model';
 
 /** One earlier text Message of a Note, which an Agent started in that Note reads before the Owner's start Message. */
 export interface TranscriptEntry {
