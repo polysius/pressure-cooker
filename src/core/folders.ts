@@ -84,16 +84,27 @@ export const ROOT_NOT_FULL_PATH = 'The root folder must be a full path on a driv
 
 /** A path as a key for comparing: resolved, without a trailing separator, and without regard to case. */
 function pathKey(folder: string): string {
-  return path.resolve(folder).replace(/[\\/]+$/, '').toLowerCase();
+  // `fs.mkdirSync` reports the folder it made with the `\\?\` prefix on Windows.
+  return path.resolve(folder.replace(/^\\\\\?\\(?=[A-Za-z]:)/, '')).replace(/[\\/]+$/, '').toLowerCase();
 }
 
 function isInside(folder: string, parent: string): boolean {
   return pathKey(folder).startsWith(`${pathKey(parent)}${path.sep}`);
 }
 
-/** `folder` at the same place under `to`, or null when it is not inside `from`. Compares without regard to case. */
+/** `folder` at the same place under `to`, or null when it is neither `from` nor inside it. Compares without regard to case. */
 export function relocate(folder: string, from: string, to: string): string | null {
+  if (pathKey(folder) === pathKey(from)) return to;
   return isInside(folder, from) ? path.join(to, path.resolve(folder).slice(path.resolve(from).length)) : null;
+}
+
+/** `folder` moved with the first of `folders` it is, or is inside. Null when none of them holds it. */
+export function relocateWithin(folder: string, folders: readonly { from: string; to: string }[]): string | null {
+  for (const pair of folders) {
+    const moved = relocate(folder, pair.from, pair.to);
+    if (moved !== null) return moved;
+  }
+  return null;
 }
 
 /** A move of the Channel folders from one root to another, planned before anything touches the disk. */
@@ -130,6 +141,18 @@ export function planRootMove(
 /** A move that did not complete. Whatever it had moved is back where it was, unless the message says otherwise. */
 export class RootMoveError extends Error {}
 
+/** What a finished `moveRoot` did, so `putBack` can undo it. */
+export interface MovedRoot {
+  move: RootMove;
+  /** The first folder made for the new root, or null when it existed already. */
+  firstCreated: string | null;
+}
+
+/** The sentence that says where folders are stuck after a put-back that failed. */
+export function stillInNewRoot(newRoot: string, names: readonly string[]): string {
+  return `These folders are still in ${newRoot}: ${names.join(', ')}.`;
+}
+
 type Rename = (from: string, to: string) => void;
 
 function describeMoveFailure(folder: string, error: unknown): string {
@@ -155,12 +178,19 @@ export class FolderStore {
   }
 
   /**
-   * Renames each Channel folder of the move. If one fails, the ones already moved are put back in reverse order and
-   * the error says which folder failed and why. A move across drives fails: nothing is copied and deleted.
+   * Makes the new root and renames each Channel folder into it. If a step fails, what was moved is put back, what was
+   * made is removed, and the error says why, and which folders could not be put back. A move across drives fails:
+   * nothing is copied and deleted. Returns what `putBack` needs to undo the move.
    */
-  moveRoot(move: RootMove): void {
-    const madeRoot = !fs.existsSync(move.to);
-    fs.mkdirSync(move.to, { recursive: true });
+  moveRoot(move: RootMove): MovedRoot {
+    let firstCreated: string | null;
+    try {
+      // The first folder it made, so a failed move can remove exactly the folders it added.
+      firstCreated = fs.mkdirSync(move.to, { recursive: true }) ?? null;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new RootMoveError(`Could not make the new root folder ${move.to}: ${reason}`, { cause: error });
+    }
     const moved: RootMove['folders'] = [];
     try {
       for (const folder of move.folders) {
@@ -169,16 +199,23 @@ export class FolderStore {
       }
     } catch (error) {
       const failed = move.folders[moved.length];
-      const leftBehind = this.putBack(moved);
-      if (madeRoot && leftBehind.length === 0) removeIfEmpty(move.to);
+      const leftBehind = this.revert(moved, move.to, firstCreated);
       const message = describeMoveFailure(failed ? path.basename(failed.from) : move.from, error);
-      const warning = leftBehind.length === 0 ? '' : ` These could not be put back: ${leftBehind.join(', ')}.`;
-      throw new RootMoveError(message + warning, { cause: error });
+      throw new RootMoveError(leftBehind.length === 0 ? message : `${message} ${stillInNewRoot(move.to, leftBehind)}`, { cause: error });
     }
+    return { move, firstCreated };
   }
 
-  /** Renames the moved folders back, last first. Returns the names of those that would not go. */
-  private putBack(moved: RootMove['folders']): string[] {
+  /**
+   * Undoes a finished `moveRoot`: renames every folder back and removes the folders the move made. It never moves
+   * anything forward again. Returns the names of the folders that would not go back and are still in the new root.
+   */
+  putBack({ move, firstCreated }: MovedRoot): string[] {
+    return this.revert(move.folders, move.to, firstCreated);
+  }
+
+  /** Renames `moved` back, last first, then removes the new root folders that are empty. Returns the names left in the new root. */
+  private revert(moved: RootMove['folders'], to: string, firstCreated: string | null): string[] {
     const leftBehind: string[] = [];
     for (const folder of [...moved].reverse()) {
       try {
@@ -188,6 +225,7 @@ export class FolderStore {
         leftBehind.push(path.basename(folder.to));
       }
     }
+    if (firstCreated !== null) removeEmptyFolders(to, firstCreated);
     return leftBehind;
   }
 
@@ -267,11 +305,20 @@ export class FolderStore {
   }
 }
 
-function removeIfEmpty(folder: string): void {
-  try {
-    fs.rmdirSync(folder);
-  } catch {
-    // Not empty, or not ours to remove: leave it.
+/** Removes `from` and then its parents up to and including `through`, stopping at the first one that is not empty. */
+function removeEmptyFolders(from: string, through: string): void {
+  let folder = from;
+  for (;;) {
+    try {
+      fs.rmdirSync(folder);
+    } catch {
+      // Not empty, or not ours to remove: leave it and everything above it.
+      return;
+    }
+    if (pathKey(folder) === pathKey(through)) return;
+    const parent = path.dirname(folder);
+    if (parent === folder) return;
+    folder = parent;
   }
 }
 

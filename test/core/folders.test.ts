@@ -357,7 +357,12 @@ describe('relocate', () => {
 
   it('leaves a folder that is outside the old root, even one that shares its prefix', () => {
     expect(relocate('C:\\older\\fix', 'C:\\old', 'D:\\new')).toBeNull();
-    expect(relocate('C:\\old', 'C:\\old', 'D:\\new')).toBeNull();
+  });
+});
+
+describe('relocate at the folder itself', () => {
+  it('moves the folder itself, with either slash', () => {
+    expect(relocate('C:/OLD/build', 'c:\\old\\build', 'D:\\new\\build')).toBe('D:\\new\\build');
   });
 });
 
@@ -421,5 +426,86 @@ describe('FolderStore.moveRoot', () => {
     };
     expect(() => new FolderStore(() => move.from, rename).moveRoot(move)).toThrow();
     expect(fs.existsSync(move.to)).toBe(true);
+  });
+
+  it('says why a new root that cannot be made cannot be made', () => {
+    const move = layout(['a']);
+    fs.writeFileSync(path.join(base, 'file'), 'x');
+    const store = new FolderStore(() => move.from);
+    const inside = { ...move, to: path.join(base, 'file', 'root') };
+    expect(() => store.moveRoot(inside)).toThrow(RootMoveError);
+    expect(() => store.moveRoot(inside)).toThrow(`Could not make the new root folder ${inside.to}: `);
+    const onFile = { ...move, to: path.join(base, 'file') };
+    expect(() => store.moveRoot(onFile)).toThrow(`Could not make the new root folder ${onFile.to}: `);
+    expect(fs.existsSync(path.join(move.from, 'a'))).toBe(true);
+  });
+
+  it('removes the folders it made, and only those, when the move fails', () => {
+    const move = layout(['a']);
+    const deeper = { ...move, to: path.join(base, 'new', 'deeper'), folders: [{ from: path.join(move.from, 'a'), to: path.join(base, 'new', 'deeper', 'a') }] };
+    const rename = () => {
+      throw Object.assign(new Error('x'), { code: 'EBUSY' });
+    };
+    expect(() => new FolderStore(() => move.from, rename).moveRoot(deeper)).toThrow();
+    expect(fs.existsSync(path.join(base, 'new', 'deeper'))).toBe(false);
+    expect(fs.existsSync(path.join(base, 'new'))).toBe(false);
+  });
+
+  it('keeps a made folder above the first one it made, and one that is not empty', () => {
+    const move = layout(['a']);
+    fs.mkdirSync(path.join(base, 'new'));
+    const deeper = { ...move, to: path.join(base, 'new', 'deeper'), folders: [{ from: path.join(move.from, 'a'), to: path.join(base, 'new', 'deeper', 'a') }] };
+    const rename = () => {
+      fs.writeFileSync(path.join(deeper.to, 'stray.txt'), 'x');
+      throw Object.assign(new Error('x'), { code: 'EBUSY' });
+    };
+    expect(() => new FolderStore(() => move.from, rename).moveRoot(deeper)).toThrow();
+    expect(fs.existsSync(path.join(base, 'new'))).toBe(true);
+    expect(fs.existsSync(path.join(deeper.to, 'stray.txt'))).toBe(true);
+  });
+
+  it('names the folders that could not be put back when a forward move fails', () => {
+    const move = layout(['a', 'b', 'c']);
+    const rename = (from: string, to: string) => {
+      if (path.basename(from) === 'c' || (path.basename(to) === 'a' && path.basename(path.dirname(to)) === 'old')) throw Object.assign(new Error('nope'), { code: 'EIO' });
+      fs.renameSync(from, to);
+    };
+    expect(() => new FolderStore(() => move.from, rename).moveRoot(move)).toThrow(
+      `Could not move c: nope These folders are still in ${move.to}: a.`,
+    );
+    expect(fs.readdirSync(move.from).sort()).toEqual(['b', 'c']);
+    expect(fs.readdirSync(move.to)).toEqual(['a']);
+  });
+
+  describe('putBack', () => {
+    it('renames the folders back and removes the root it made', () => {
+      const move = layout(['a', 'b']);
+      const store = new FolderStore(() => move.from);
+      const moved = store.moveRoot(move);
+      expect(store.putBack(moved)).toEqual([]);
+      expect(fs.readdirSync(move.from).sort()).toEqual(['a', 'b']);
+      expect(fs.existsSync(move.to)).toBe(false);
+    });
+
+    it('collects the folders that would not go back, and never moves anything forward again', () => {
+      const move = layout(['a', 'b']);
+      const calls: string[] = [];
+      let putting = false;
+      const rename = (from: string, to: string) => {
+        calls.push(`${path.basename(from)}:${path.basename(path.dirname(from))}->${path.basename(path.dirname(to))}`);
+        if (putting && path.basename(from) === 'b') throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+        fs.renameSync(from, to);
+      };
+      const store = new FolderStore(() => move.from, rename);
+      const moved = store.moveRoot(move);
+      putting = true;
+      calls.length = 0;
+
+      expect(store.putBack(moved)).toEqual(['b']);
+
+      expect(calls).toEqual(['b:new->old', 'a:new->old']);
+      expect(fs.readdirSync(move.to)).toEqual(['b']);
+      expect(fs.readdirSync(move.from)).toEqual(['a']);
+    });
   });
 });
