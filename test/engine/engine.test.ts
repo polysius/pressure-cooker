@@ -1079,6 +1079,36 @@ describe('the status follows from the facts', () => {
     expect(h.status(agent)).toBe('idle');
   });
 
+  it('marks a slash-command brief sent from its markup echo and never writes it again', async () => {
+    const h = setup({ redeliverMs: 300 });
+    const agent = h.createAgent();
+    h.say(agent, '/grill-with-docs a tiny idea');
+    await until(() => h.status(agent) === 'idle' && h.replies(agent).length === 1, 'the reply and Idle');
+    // Past the redeliver window: an echo that matched nothing would have been written again by now.
+    await pause(800);
+
+    expect(deliveryStates(h, agent)).toEqual(['sent']);
+    expect(h.stdin()).toHaveLength(1);
+    expect(h.status(agent)).toBe('idle');
+  });
+
+  it('keeps a Message the Owner sends while Stop interrupts, and sends it once the step has stopped', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 30000] a long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the step');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.stop(agent.id);
+    h.say(agent, 'do this instead');
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the new instruction answered');
+
+    expect(h.replies(agent)).toEqual(['ok: do this instead']);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
+    expect(notes(h, agent)).toEqual([]);
+    expect(isAlive(pid)).toBe(true);
+  });
+
   it('Stop that interrupts a lone step keeps the same process, and a second Stop does nothing', async () => {
     const h = setup();
     const agent = h.createAgent();

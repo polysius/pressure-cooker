@@ -10,7 +10,7 @@ function facts(change: Partial<Facts>): Facts {
 
 const unread = [{ messageId: 'm1' as never, text: 'hello' }];
 // The timer is never awaited. It only has to exist, and is cleared at once.
-const stopping = { graceTimer: setTimeout(() => {}, 0) };
+const stopping = { graceTimer: setTimeout(() => {}, 0), dropOnKill: [] };
 clearTimeout(stopping.graceTimer);
 
 describe('agentStatus', () => {

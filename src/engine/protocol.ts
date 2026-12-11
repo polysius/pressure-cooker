@@ -140,3 +140,21 @@ function toolResultText(content: string | { type: string; text?: string | undefi
   if (typeof content === 'string') return content;
   return content.map((part) => part.text ?? `[${part.type}]`).join('\n');
 }
+
+/** claude echoes a slash command in its own markup, with the name and arguments split apart. */
+const commandEcho = /^<command-message>[\s\S]*?<\/command-message>\s*<command-name>([^<]*)<\/command-name>(?:\s*<command-args>([\s\S]*?)<\/command-args>)?/;
+
+const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * Whether an echo (`message-consumed`) is claude reading the Message we wrote as `written`.
+ * Plain text comes back as written. A slash command comes back as markup, so the name and arguments are compared.
+ */
+export function echoMatches(written: string, echo: string): boolean {
+  if (written.trim() === echo.trim()) return true;
+  const command = commandEcho.exec(echo.trim());
+  if (!command) return false;
+  const [, name = '', args = ''] = command;
+  const writtenName = written.trim().match(/^\S+/)?.[0] ?? '';
+  return writtenName === name && collapse(written.trim().slice(writtenName.length)) === collapse(args);
+}

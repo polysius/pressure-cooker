@@ -8,7 +8,7 @@ import type { Board, PendingDelivery } from '../core/board';
 import type { Agent, AgentId, AgentStatus, Author, Effort, MessageId } from '../core/model';
 import { ClaudeProcess, cleanClaudeEnv, type ClaudeCommand, type ExitInfo } from './claude-process';
 import { deliveryText } from './delivery-text';
-import { streamJsonArgs, type ClaudeOutput } from './protocol';
+import { echoMatches, streamJsonArgs, type ClaudeOutput } from './protocol';
 import { buildSystemPrompt } from './system-prompt';
 
 /** How the Janko MCP server is started for each Agent, as an entry in its `--mcp-config` file. */
@@ -65,7 +65,8 @@ export interface Facts {
   /** The list went from tasks to none, so claude starts a turn of its own. Cleared by the next turn start. */
   wakeExpected: boolean;
   /** Stop sent an interrupt and waits for the turn to end. */
-  stopping: { graceTimer: Timer } | null;
+  /** Stop sent an interrupt. Only the Messages unread at that moment are dropped if it comes to a kill. */
+  stopping: { graceTimer: Timer; dropOnKill: MessageId[] } | null;
   /** The model or effort changed. The process is replaced at the next Idle moment. */
   recycleWanted: boolean;
 }
@@ -192,9 +193,15 @@ export class AgentRunner {
 
     // A process that is being killed reports its exit, and that starts the next one.
     if (this.phase.kind === 'stopping') return;
+    // During Stop's interrupt, a new Message waits: written now, it would be unread when the turn ends and force a kill.
+    if (this.phase.kind === 'running' && this.phase.facts.stopping !== null) return;
     const phase = this.phase.kind === 'none' ? this.start(agent) : this.phase;
     if (phase === null || phase.kind !== 'running') return;
     this.write(phase, agent, pending);
+  }
+
+  private pendingMessageIds(): MessageId[] {
+    return this.board.pendingDeliveries(this.agentId).map((pending) => pending.message.id);
   }
 
   /** The Agent is Ended: whatever is waiting for it now does not wake it. */
@@ -209,13 +216,15 @@ export class AgentRunner {
     switch (decideStop(phase.facts)) {
       case 'nothing':
         break;
-      case 'interrupt':
+      case 'interrupt': {
+        const dropOnKill = this.pendingMessageIds();
         phase.process.interrupt();
-        phase.facts.stopping = { graceTimer: setTimeout(() => this.stopKill(phase), this.timing.stopGraceMs) };
+        phase.facts.stopping = { graceTimer: setTimeout(() => this.stopKill(phase, dropOnKill), this.timing.stopGraceMs), dropOnKill };
         this.factsChanged(phase);
         break;
+      }
       case 'kill':
-        this.stopKill(phase);
+        this.stopKill(phase, this.pendingMessageIds());
         break;
     }
   }
@@ -224,12 +233,13 @@ export class AgentRunner {
    * Kills the process tree and gives up the Messages claude had not read, so nothing runs until the next Message.
    * They are dropped rather than left pending because the next start would run them as if Stop had not been pressed.
    */
-  private stopKill(phase: Running): void {
+  private stopKill(phase: Running, unreadAtStop: readonly MessageId[]): void {
     if (this.phase !== phase) return;
     const agent = this.board.getAgent(this.agentId);
     if (!agent) return;
     const hadBackgroundTasks = phase.facts.backgroundTasks.length > 0;
-    const droppedCount = this.board.dropPendingDeliveries(agent.id);
+    // Messages that arrived after Stop was pressed are the Owner's next instructions, so they are kept and sent.
+    const droppedCount = this.board.dropDeliveries(agent.id, unreadAtStop);
     this.killProcess(phase, 'stop');
     this.board.setAgentBackgroundTasks(agent.id, 0);
     this.setStatus('idle');
@@ -460,8 +470,7 @@ export class AgentRunner {
    */
   private onEcho(phase: Running, agent: Agent, text: string): void {
     phase.turnHadInput = true;
-    // Trimmed on both sides, because a trailing newline lost on the way would otherwise leave the Message unread for ever.
-    const index = phase.facts.unread.findIndex((entry) => entry.text.trim() === text.trim());
+    const index = phase.facts.unread.findIndex((entry) => echoMatches(entry.text, text));
     if (index < 0) return;
     const [entry] = phase.facts.unread.splice(index, 1);
     if (entry) this.board.markDeliveriesSent(agent.id, [entry.messageId]);
@@ -500,10 +509,12 @@ export class AgentRunner {
   /** The interrupted turn ended. If that left nothing else running, Stop is done with the process kept. */
   private finishInterrupt(phase: Running): void {
     const { stopping, ...rest } = phase.facts;
-    if (agentStatus({ ...rest, stopping: null }) === 'working') return this.stopKill(phase);
+    if (agentStatus({ ...rest, stopping: null }) === 'working') return this.stopKill(phase, stopping?.dropOnKill ?? []);
     clearTimeout(stopping?.graceTimer);
     phase.facts.stopping = null;
     this.factsChanged(phase);
+    // Messages that arrived during the interrupt waited for it, and go out now.
+    this.deliverPending();
   }
 
   // ---- timers ----

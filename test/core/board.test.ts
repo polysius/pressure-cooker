@@ -380,7 +380,7 @@ describe('Deliveries in a database from before the dropped state', () => {
       const board = openBoard(file);
       const agentId = 'ag_1' as AgentId;
       expect(board.listDeliveries(agentId).map((d) => d.state)).toEqual(['pending']);
-      expect(board.dropPendingDeliveries(agentId)).toBe(1);
+      expect(board.dropDeliveries(agentId, board.pendingDeliveries(agentId).map((p) => p.message.id))).toBe(1);
       expect(board.listDeliveries(agentId).map((d) => d.state)).toEqual(['dropped']);
       board.close();
 

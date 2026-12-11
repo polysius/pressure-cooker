@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { encodeInterrupt, encodeUserMessage, parseOutputLine, streamJsonArgs, type ClaudeOutput } from '../../src/engine/protocol';
+import { echoMatches, encodeInterrupt, encodeUserMessage, parseOutputLine, streamJsonArgs, type ClaudeOutput } from '../../src/engine/protocol';
 
 type FixtureLine = { dir: 'in'; message: unknown } | { dir: 'out'; message: unknown } | { dir: 'exit'; code: number };
 
@@ -153,5 +153,33 @@ describe('writing to claude', () => {
 
   test('claude is started with --replay-user-messages, so it acknowledges what it reads', () => {
     expect(streamJsonArgs).toContain('--replay-user-messages');
+  });
+});
+
+describe('matching an echo to the Message it reads', () => {
+  // Recorded from real claude 2.1.341 with --replay-user-messages: a slash command comes back as markup.
+  const recordedCommandEcho =
+    '<command-message>grill-with-docs</command-message>\n<command-name>/grill-with-docs</command-name>\n<command-args>a tiny tool that prints the date. Ask me nothing; just say READY.</command-args>';
+
+  test('a slash command matches its markup echo', () => {
+    expect(echoMatches('/grill-with-docs a tiny tool that prints the date. Ask me nothing; just say READY.', recordedCommandEcho)).toBe(true);
+  });
+
+  test('a Starter brief whose arguments span lines still matches', () => {
+    const written = '/pstack:poteto-mode\n\nHanded off from grill-1.\n- a.md';
+    const echo = '<command-message>pstack:poteto-mode</command-message>\n<command-name>/pstack:poteto-mode</command-name>\n<command-args>Handed off from grill-1.\n- a.md</command-args>';
+    expect(echoMatches(written, echo)).toBe(true);
+  });
+
+  test('plain and multi-line text match as written, as the recordings show', () => {
+    const header = '[Janko] Agent ada wrote in Task "Fix it" (thread th_1, #build):\n\nPlease say ACK.';
+    expect(echoMatches(header, header)).toBe(true);
+    expect(echoMatches('  spaced  \n', '  spaced  \n')).toBe(true);
+  });
+
+  test('a different Message or a different command does not match', () => {
+    expect(echoMatches('first', 'second')).toBe(false);
+    expect(echoMatches('/grilling a tiny tool that prints the date. Ask me nothing; just say READY.', recordedCommandEcho)).toBe(false);
+    expect(echoMatches('/grill-with-docs another idea', recordedCommandEcho)).toBe(false);
   });
 });

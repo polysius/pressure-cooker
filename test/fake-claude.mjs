@@ -67,7 +67,14 @@ const emitBackgroundTasks = () =>
   emit({ type: 'system', subtype: 'background_tasks_changed', tasks: backgroundTasks.map(({ task_id, description }) => ({ task_id, description })) });
 
 /** What claude prints when it reads a message from stdin. */
-const echo = (text) => conversation('user', text, { isReplay: true });
+// Real claude echoes a slash command as markup, not as written (recorded with claude 2.1.341).
+function echoText(text) {
+  const command = text.trim().match(/^(\/\S+)\s*([\s\S]*)$/);
+  if (!command) return text;
+  const [, name, args] = command;
+  return `<command-message>${name.slice(1)}</command-message>\n<command-name>${name}</command-name>\n<command-args>${args}</command-args>`;
+}
+const echo = (text) => conversation('user', echoText(text), { isReplay: true });
 
 let currentTurn = null;
 /** Messages from stdin, and WAKE for a turn that claude starts by itself. */
