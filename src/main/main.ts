@@ -52,12 +52,7 @@ function openThread(threadId: string): void {
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
-  void (async () => {
-    // Setting the hash it already has fires no event, so a Thread that is open behind a collapsed pane would stay
-    // hidden. Clearing it in a step of its own makes the change real.
-    await window.webContents.executeJavaScript(`location.hash = ''`);
-    await window.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`);
-  })().catch(() => {
+  window.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`).catch(() => {
     // The window closed in between, so there is nothing left to open.
   });
 }
