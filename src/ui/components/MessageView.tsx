@@ -24,7 +24,7 @@ export function MessageView({ message }: { message: Message }) {
       );
     case 'tool':
       return <ToolLine body={body} />;
-    case 'note':
+    case 'notice':
       return <p className="note">{body.text}</p>;
   }
 }

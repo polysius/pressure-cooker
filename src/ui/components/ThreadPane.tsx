@@ -1,23 +1,27 @@
 import { useEffect, useState } from 'react';
-import type { Thread } from '../../core/model';
+import type { Agent, Thread } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
-import { isTask } from '../board/tasks';
+import { agentOfThread } from '../board/state';
 import { workingIndicatorFor } from '../board/workingIndicator';
 import { Composer } from './Composer';
 import { AgentControls } from './AgentControls';
 import { LabelEditor } from './LabelEditor';
 import { MessageList } from './MessageList';
-import type { AgentPrefill } from './NewAgentForm';
-import { MakeTaskButton, TaskHeader } from './TaskHeader';
 
 interface ThreadPaneProps {
   threadId: Thread['id'];
-  onStartAgent: (prefill: AgentPrefill) => void;
   onCollapse: () => void;
 }
 
-export function ThreadPane({ threadId, onStartAgent, onCollapse }: ThreadPaneProps) {
+/** What the reply box says: how to start an Agent in a Note, and what a reply does to an Ended Agent. */
+function replyPlaceholder(thread: Thread, agent: Agent | undefined): string {
+  if (thread.kind === 'note') return 'Write @janko to start an Agent here.';
+  if (agent?.status === 'ended') return `Reply to wake @${agent.name}. It is Ended, and a reply starts it again.`;
+  return 'Reply';
+}
+
+export function ThreadPane({ threadId, onCollapse }: ThreadPaneProps) {
   const { state, dispatch } = useBoard();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -57,9 +61,8 @@ export function ThreadPane({ threadId, onStartAgent, onCollapse }: ThreadPanePro
     );
   }
 
-  const agent = thread.kind === 'home' ? state.agents[thread.agentId] : undefined;
-  const placeholder =
-    agent?.status === 'ended' ? `Reply to wake ${agent.name}. It is Ended, and a reply starts it again.` : 'Reply';
+  const agent = agentOfThread(thread, state.agents);
+  const placeholder = replyPlaceholder(thread, agent);
 
   const reply = async (markdown: string) => {
     const message = await api.postMessage(thread.id, markdown);
@@ -78,22 +81,20 @@ export function ThreadPane({ threadId, onStartAgent, onCollapse }: ThreadPanePro
             </button>
           </div>
         </div>
-        {agent && (
+        {agent && thread.kind === 'agent' && (
           <AgentControls
             agent={agent}
             channel={state.channels[agent.channelId]}
+            folder={thread.folder}
             heldDeliveries={state.heldDeliveries[agent.id] ?? 0}
-            onHandOff={onStartAgent}
           />
         )}
-        {isTask(thread) && <TaskHeader thread={thread} messages={entry.items} onStartAgent={onStartAgent} />}
-        {thread.kind === 'plain' && <MakeTaskButton threadId={thread.id} />}
         <LabelEditor thread={thread} />
       </header>
 
       <MessageList messages={entry.items} resetKey={thread.id} workingText={workingIndicatorFor(thread, state.agents)} />
 
-      <Composer key={thread.id} placeholder={placeholder} onSend={reply} />
+      <Composer key={thread.id} channelId={thread.channelId} placeholder={placeholder} onSend={reply} />
     </section>
   );
 }

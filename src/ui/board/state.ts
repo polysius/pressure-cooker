@@ -166,8 +166,16 @@ export function sortedChannels(state: BoardState): Channel[] {
   return Object.values(state.channels).toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-export function sortedAgents(state: BoardState): Agent[] {
-  return Object.values(state.agents).toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
+/** The Agent a Thread's replies go to: its current Agent. Notes have none, and Tasks are hidden from the UI. */
+export function agentOfThread(thread: Thread, agents: Record<string, Agent | undefined>): Agent | undefined {
+  return thread.kind === 'agent' ? agents[thread.agentId] : undefined;
+}
+
+/** The Threads whose current Agent is Working, newest activity first. */
+export function activeThreads(state: BoardState): Thread[] {
+  return Object.values(state.threads)
+    .filter((thread) => agentOfThread(thread, state.agents)?.status === 'working')
+    .toSorted((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
 }
 
 /** A Channel's Threads, newest activity first. */
