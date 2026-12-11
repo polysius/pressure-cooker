@@ -3,10 +3,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openBoard, type Board } from '../../src/core/board';
 import type { Agent, AgentStatus, Channel, Message } from '../../src/core/model';
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
+import { AgentRunner } from '../../src/engine/agent-runner';
 import { AgentEngine } from '../../src/engine/engine';
 
 const fakeClaude = path.join(import.meta.dirname, '..', 'fake-claude.mjs');
@@ -24,6 +25,10 @@ interface SetupOptions {
   /** Added to the environment the engine hands to claude, before cleaning. */
   env?: Record<string, string>;
   idleTimeoutMs?: number;
+  /** How long after a turn ends the engine waits for a turn that reads what it wrote. Default 400. */
+  redeliverMs?: number;
+  /** The longest shutdown may wait. Default 5000. */
+  shutdownTimeoutMs?: number;
   /** Replaces the fake claude. */
   claude?: ClaudeCommand;
   /** Leave the engine stopped, so a test can prepare the Board first. */
@@ -65,7 +70,8 @@ function setup(options: SetupOptions = {}): Harness {
     mcp: { command: process.execPath, args: ['mcp.cjs'], env: { SOMETHING_FOR_MCP: '1' } },
     baseEnv: { ...process.env, FAKE_CLAUDE_LOG: logFile, ...options.env },
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
-    settleMs: 100,
+    redeliverMs: options.redeliverMs ?? 400,
+    ...(options.shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs: options.shutdownTimeoutMs }),
     stopGraceMs: 2000,
   });
   if (options.start !== false) engine.start('http://127.0.0.1:4317');
@@ -131,6 +137,10 @@ function isAlive(pid: number): boolean {
 function flagValue(argv: string[] | undefined, flag: string): string | undefined {
   const index = argv?.indexOf(flag) ?? -1;
   return index >= 0 ? argv?.[index + 1] : undefined;
+}
+
+function deliveryStates(h: Harness, agent: Agent): string[] {
+  return h.board.listDeliveries(agent.id).map((delivery) => delivery.state);
 }
 
 function homeMessages(h: Harness, agent: Agent): Message[] {
@@ -289,6 +299,178 @@ describe('Messages while an Agent works', () => {
   });
 });
 
+describe('Deliveries are acknowledged by claude, not by the write', () => {
+  it('stays pending while a Message written mid-turn is unread, and is sent once claude echoes it', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 700] first');
+    await until(() => h.stdin().length === 1 && homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool step');
+    expect(deliveryStates(h, agent)).toEqual(['sent']);
+
+    h.say(agent, 'second');
+    await until(() => h.stdin().length === 2, 'the second write');
+    // claude has the line but has not read it: it reads it after the tool step.
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'pending']);
+
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the answer');
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
+  });
+
+  it('keeps the brief pending when claude cannot be started, and a later start sends it', async () => {
+    const missing = path.join(os.tmpdir(), 'janko-no-such-claude');
+    const claude: ClaudeCommand = { command: missing, prefixArgs: [] };
+    const h = setup({ claude });
+    const agent = h.createAgent();
+    h.say(agent, 'the brief');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the start failure note');
+
+    expect(notes(h, agent)[0]).toContain('Janko could not start `claude`');
+    expect(notes(h, agent)[0]).toContain('JANKO_CLAUDE_COMMAND');
+    expect(deliveryStates(h, agent)).toEqual(['pending']);
+
+    claude.command = process.execPath;
+    claude.prefixArgs = [fakeClaude];
+    h.say(agent, 'are you there');
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'both answers');
+
+    expect(h.replies(agent)).toEqual(['ok: the brief', 'ok: are you there']);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
+  });
+
+  it('keeps an unread Message pending when Stop has to kill the process, and the next start answers it', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 30000] [deaf] a step that ignores the interrupt');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    h.say(agent, 'did you see this');
+    await until(() => h.stdin().length === 2, 'the second write');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.stop(agent.id);
+    await until(() => !isAlive(pid), 'the kill after the grace period');
+
+    // The killed process never read it, so the process that replaces it is given it.
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the answer');
+    expect(h.replies(agent)).toEqual(['ok: did you see this']);
+    expect(h.starts()).toHaveLength(2);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
+  });
+
+  it('does not wake an Ended Agent for a Message that was unread when it ended, but a later reply wakes it and gets both answered', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 30000] a long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    h.say(agent, 'unread when you ended');
+    await until(() => h.stdin().length === 2, 'the second write');
+
+    h.engine.end(agent.id);
+    await until(() => !isAlive((h.starts()[0] as LogEntry).pid), 'the process to die');
+    await pause(400);
+    expect(h.starts()).toHaveLength(1);
+    expect(h.status(agent)).toBe('ended');
+
+    h.say(agent, 'welcome back');
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'both answers');
+    expect(h.replies(agent)).toEqual(['ok: unread when you ended', 'ok: welcome back']);
+  });
+
+  it('stays Working between two Messages that become two separate turns, even when the second turn starts late', async () => {
+    const h = setup({ redeliverMs: 5000 });
+    const agent = h.createAgent();
+    const statuses = watchStatuses(h, agent);
+    h.say(agent, '[tool 400] [solo] first');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    h.say(agent, 'second');
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'both answers');
+
+    expect(h.replies(agent)).toEqual(['ok: [tool 400] [solo] first', 'ok: second']);
+    expect(statuses).toEqual(['working', 'idle']);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('writes Messages again when claude never reads them, which is what an interrupt can do to them', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    const statuses = watchStatuses(h, agent);
+    h.say(agent, '[tool 300] [drop] first');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    h.say(agent, 'lost in the middle');
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'the answer to the second write');
+
+    expect(h.replies(agent)).toEqual(['ok: [tool 300] [drop] first', 'ok: lost in the middle']);
+    expect(h.stdin().filter((entry) => entry.line?.includes('lost in the middle'))).toHaveLength(2);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
+    expect(statuses).toEqual(['working', 'idle']);
+  });
+});
+
+describe('tool lines that never get a result', () => {
+  /** Each tool line of the Home thread as [name, output, isError]. */
+  function toolLines(h: Harness, agent: Agent) {
+    return homeMessages(h, agent).flatMap((m) => (m.body.kind === 'tool' ? [[m.body.name, m.body.output, m.body.isError]] : []));
+  }
+
+  async function startLongStep(h: Harness, agent: Agent) {
+    h.say(agent, '[tool 30000] a very long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    expect(toolLines(h, agent)).toEqual([['Bash', null, false]]);
+  }
+
+  it('are closed with an error when the Agent is Ended', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    await startLongStep(h, agent);
+
+    h.engine.end(agent.id);
+
+    await until(() => toolLines(h, agent)[0]?.[1] !== null, 'the tool line to close');
+    expect(toolLines(h, agent)).toEqual([['Bash', 'Stopped before it finished.', true]]);
+  });
+
+  it('are closed with an error when the process crashes', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    await startLongStep(h, agent);
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    process.kill(pid);
+
+    await until(() => notes(h, agent).length === 1, 'the crash note');
+    expect(toolLines(h, agent)).toEqual([['Bash', 'Stopped before it finished.', true]]);
+  });
+
+  it('are closed with an error when Janko shuts down', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    await startLongStep(h, agent);
+
+    await h.engine.shutdown();
+
+    expect(toolLines(h, agent)).toEqual([['Bash', 'Stopped before it finished.', true]]);
+  });
+
+  it('left open by a previous run are closed when the engine starts', () => {
+    const h = setup({ start: false });
+    const agent = h.createAgent();
+    const open = h.board.postMessage({
+      threadId: agent.homeThreadId,
+      author: { kind: 'agent', agentId: agent.id },
+      body: { kind: 'tool', toolUseId: 'toolu_old', name: 'Bash', input: {}, output: null, isError: false },
+    });
+    const finished = h.board.postMessage({
+      threadId: agent.homeThreadId,
+      author: { kind: 'agent', agentId: agent.id },
+      body: { kind: 'tool', toolUseId: 'toolu_done', name: 'Read', input: {}, output: 'fine', isError: false },
+    });
+
+    h.engine.start('http://127.0.0.1:4317');
+
+    expect(h.board.getMessage(open.id)?.body).toMatchObject({ output: 'Stopped before it finished.', isError: true });
+    expect(h.board.getMessage(finished.id)?.body).toMatchObject({ output: 'fine', isError: false });
+  });
+});
+
 describe('End and waking', () => {
   it('End kills the process. Guests and Agents do not wake it. The Owner does, on the same session.', async () => {
     const h = setup();
@@ -312,6 +494,32 @@ describe('End and waking', () => {
     await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'the Owner wakes the Agent');
     expect(h.starts()).toHaveLength(2);
     expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
+  });
+
+  it('wakes on an Owner reply that lands while the process is still being stopped by End', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+
+    // Killing a process takes a moment, and the reply comes before it is done.
+    h.engine.end(agent.id);
+    h.say(agent, 'sorry, one more thing');
+
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'the answer to the reply');
+    expect(h.replies(agent)).toEqual(['ok: hello', 'ok: sorry, one more thing']);
+    expect(h.starts()).toHaveLength(2);
+  });
+
+  it('does not wake on a Guest or Agent Message that lands while the process is still being stopped by End', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const guest = h.board.registerGuest('visitor');
+
+    h.engine.end(agent.id);
+    h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'psst' } });
+
+    await pause(500);
+    expect(h.starts()).toHaveLength(1);
+    expect(h.status(agent)).toBe('ended');
   });
 
   it('stops the process after the idle timeout and resumes the same session on the next Message', async () => {
@@ -386,6 +594,35 @@ describe('failures', () => {
     expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
   });
 
+  it('puts the last 20 lines of stderr in a fenced block of the crash note', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[stderr-lines 30] [stderr the real reason] [exit 1]');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the crash note');
+
+    const note = notes(h, agent)[0] ?? '';
+    expect(note).toContain('exit code 1');
+    const block = /```\n([\s\S]*)\n```$/.exec(note)?.[1]?.split('\n');
+    // 31 lines were written, the reason first, and only the last 20 are kept.
+    expect(block).toHaveLength(20);
+    expect(block?.at(-1)).toBe('line 30');
+    expect(block?.at(0)).toBe('line 11');
+    expect(block).not.toContain('the real reason');
+  });
+
+  it('keeps a short stderr whole, and leaves the fence out when claude wrote nothing', async () => {
+    const h = setup();
+    const noisy = h.createAgent('noisy');
+    h.say(noisy, '[stderr no such model] [exit 2]');
+    await until(() => notes(h, noisy).length === 1, 'the crash note');
+    expect(notes(h, noisy)[0]).toMatch(/```\nno such model\n```$/);
+
+    const quiet = h.createAgent('quiet');
+    h.say(quiet, '[exit 3]');
+    await until(() => notes(h, quiet).length === 1, 'the second crash note');
+    expect(notes(h, quiet)[0]).not.toContain('```');
+  });
+
   // On Windows, Node refuses to spawn a .cmd file without a shell by throwing, not by an error event.
   it.each(['no-such-claude', 'no-such-claude.cmd'])('says so when claude cannot be started at all (%s)', async (file) => {
     const h = setup({ claude: { command: path.join(os.tmpdir(), file), prefixArgs: [] } });
@@ -393,7 +630,50 @@ describe('failures', () => {
     h.say(agent, 'hello');
     await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the start failure note');
 
-    expect(notes(h, agent)[0]).toContain('could not be started');
+    expect(notes(h, agent)[0]).toContain('Janko could not start `claude`');
+    expect(notes(h, agent)[0]).toContain('JANKO_CLAUDE_COMMAND');
+  });
+});
+
+describe('a session whose first turn could not sign in', () => {
+  it('is not kept, because claude never saved it and --resume of it would fail', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[signed-out]');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the sign-in note');
+    expect(h.board.getAgent(agent.id)?.sessionId).toBeNull();
+
+    h.engine.end(agent.id);
+    h.say(agent, 'logged in now');
+    await until(() => h.replies(agent).length === 1, 'the answer');
+    expect(h.starts()[1]?.argv).not.toContain('--resume');
+  });
+
+  it('is kept when the sign-in fails later, because an earlier turn saved it', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+    expect(sessionId).not.toBeNull();
+
+    h.say(agent, '[signed-out]');
+    await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the sign-in note');
+    expect(h.board.getAgent(agent.id)?.sessionId).toBe(sessionId);
+  });
+});
+
+describe('shutting down', () => {
+  it('stops waiting after the timeout when a process does not end, so quitting cannot hang', async () => {
+    const h = setup({ shutdownTimeoutMs: 150 });
+    await startAndAnswer(h, 'hello');
+    const stuck = vi.spyOn(AgentRunner.prototype, 'shutdown').mockImplementation(() => new Promise(() => {}));
+    try {
+      const startedAt = Date.now();
+      await h.engine.shutdown();
+      expect(Date.now() - startedAt).toBeLessThan(3000);
+      expect(stuck).toHaveBeenCalled();
+    } finally {
+      stuck.mockRestore();
+    }
   });
 });
 

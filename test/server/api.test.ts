@@ -51,7 +51,7 @@ describe('basics', () => {
     const { status, json } = await call('GET', '/api/state');
     expect(status).toBe(200);
     expect(json.channels).toEqual([channel]);
-    expect(json).toMatchObject({ threads: [], agents: [], guests: [], settings: { loopLimit: 20 }, seq: 1 });
+    expect(json).toMatchObject({ threads: [], agents: [], guests: [], settings: { loopLimit: 20 }, heldDeliveries: {}, seq: 1 });
   });
 
   it('answers 404 for an unknown endpoint and 405 for a wrong method', async () => {
@@ -193,6 +193,12 @@ describe('guests and settings', () => {
     expect(await call('GET', '/api/settings')).toEqual({ status: 200, json: { loopLimit: 20, idleTimeoutMinutes: 30 } });
     expect(await call('PATCH', '/api/settings', { loopLimit: 3 })).toEqual({ status: 200, json: { loopLimit: 3, idleTimeoutMinutes: 30 } });
     expect((await call('GET', '/api/settings')).json.loopLimit).toBe(3);
+  });
+
+  it('accepts an idle timeout of a day and no more', async () => {
+    expect((await call('PATCH', '/api/settings', { idleTimeoutMinutes: 1440 })).status).toBe(200);
+    expect((await call('PATCH', '/api/settings', { idleTimeoutMinutes: 1441 })).status).toBe(400);
+    expect((await call('GET', '/api/settings')).json.idleTimeoutMinutes).toBe(1440);
   });
 
   it('answers 400 for bad settings', async () => {

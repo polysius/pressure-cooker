@@ -3,13 +3,23 @@
 // and test/engine/fake-claude.test.ts holds it to them.
 //
 // Each user message is a turn. Directives in the message script the turn:
-//   [tool <ms>]      a Bash step that takes <ms>; messages written meanwhile are answered in the same turn
+//   [tool <ms>]      a Bash step that takes <ms>; messages written meanwhile are read after it and answered in the same turn
 //   [write <path>]   a Write tool call for <path>
 //   [edit <path>]    an Edit tool call for <path>
 //   [signed-out]     answer like a claude with no sign-in
 //   [exit <code>]    exit at once with <code>
 //   [deaf]           ignore an interrupt during this turn, to test Stop's fallback of killing the process
+//   [solo]           messages written during this turn's tool step wait and become turns of their own, and the
+//                    next turn starts only after a short pause, as it would behind a slow model
+//   [drop]           messages written during this turn's tool step are never read, as if claude had lost them
+//   [stderr <text>]  write <text> to stderr
+//   [stderr-lines N] write N lines to stderr, "line 1" to "line N"
 // The reply is "ok: <message>", plus " | also: <message>" for each message written mid-turn.
+//
+// Like `claude -p --replay-user-messages`, it echoes each message on stdout when it reads it: right after the
+// turn's init for the message that starts a turn, and after the tool step for messages written during one.
+// A message that is not written during a tool step starts its own turn once the current one has replied.
+// An interrupt ends the turn at once, and messages written during its tool step then start their own turns.
 //
 // FAKE_CLAUDE_LOG=<file> appends one JSON line when the process starts (argv, cwd, the names of
 // CLAUDE*, ANTHROPIC* and JANKO* variables it was given) and one per stdin line.
@@ -48,13 +58,28 @@ const result = ({ isError, text, subtype = 'success', apiError }) =>
 let toolCounter = 0;
 const nextToolId = () => `toolu_fake_${++toolCounter}`;
 
+/** What claude prints when it reads a message from stdin. */
+const echo = (text) => conversation('user', text, { isReplay: true });
+
 let currentTurn = null;
 const inbox = [];
 
 async function runTurn(text) {
-  const turn = { midTurn: [], abort: new AbortController(), deaf: text.includes('[deaf]') };
+  const turn = {
+    midTurn: [],
+    abort: new AbortController(),
+    deaf: text.includes('[deaf]'),
+    solo: text.includes('[solo]'),
+    drop: text.includes('[drop]'),
+    inToolStep: false,
+  };
   currentTurn = turn;
   emit({ type: 'system', subtype: 'init', session_id: sessionId, model, permissionMode });
+  echo(text);
+
+  for (const [, stderrText] of text.matchAll(/\[stderr ([^\]]+)\]/g)) fs.writeSync(2, stderrText + '\n');
+  const stderrLines = text.match(/\[stderr-lines (\d+)\]/);
+  for (let n = 1; n <= Number(stderrLines?.[1] ?? 0); n += 1) fs.writeSync(2, `line ${n}\n`);
 
   const exit = text.match(/\[exit (\d+)\]/);
   if (exit) process.exit(Number(exit[1]));
@@ -77,15 +102,22 @@ async function runTurn(text) {
   if (tool) {
     const id = nextToolId();
     conversation('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: `sleep ${tool[1]}ms` } }]);
+    turn.inToolStep = true;
     try {
       await sleep(Number(tool[1]), undefined, { signal: turn.abort.signal });
     } catch {
+      turn.inToolStep = false;
       conversation('user', [{ type: 'tool_result', content: "The user doesn't want to proceed with this tool use.", is_error: true, tool_use_id: id }]);
       conversation('user', [{ type: 'text', text: '[Request interrupted by user]' }]);
       result({ isError: true, text: '', subtype: 'error_during_execution' });
+      // Messages written during the step were never read, so they start turns of their own.
+      if (!turn.drop) inbox.unshift(...turn.midTurn);
       return;
     }
+    turn.inToolStep = false;
     conversation('user', [{ tool_use_id: id, type: 'tool_result', content: 'done', is_error: false }]);
+    if (turn.drop) turn.midTurn.length = 0;
+    for (const message of turn.midTurn) echo(message);
   }
 
   const reply = [`ok: ${text}`, ...turn.midTurn.map((message) => `also: ${message}`)].join(' | ');
@@ -93,14 +125,27 @@ async function runTurn(text) {
   result({ isError: false, text: reply });
 }
 
+const SOLO_GAP_MS = 2000;
+
 let running = Promise.resolve();
 function pump() {
   if (currentTurn || inbox.length === 0) return;
   const text = inbox.shift();
-  running = runTurn(text).finally(() => {
+  running = runTurn(text).finally(async () => {
+    if (text.includes('[solo]')) await sleep(SOLO_GAP_MS);
     currentTurn = null;
     pump();
   });
+}
+
+// Only a tool step is a place where claude reads another message. Anywhere else the message waits for its own turn.
+function accept(text) {
+  if (currentTurn?.inToolStep && !currentTurn.solo) {
+    currentTurn.midTurn.push(text);
+    return;
+  }
+  inbox.push(text);
+  pump();
 }
 
 const input = readline.createInterface({ input: process.stdin });
@@ -116,11 +161,7 @@ input.on('line', (line) => {
   }
   if (message.type !== 'user') return;
   const text = typeof message.message.content === 'string' ? message.message.content : JSON.stringify(message.message.content);
-  if (currentTurn) currentTurn.midTurn.push(text);
-  else {
-    inbox.push(text);
-    pump();
-  }
+  accept(text);
 });
 input.on('close', async () => {
   await running;

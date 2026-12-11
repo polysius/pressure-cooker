@@ -6,6 +6,8 @@ import { z } from 'zod';
 /** What the Agent engine needs to know from one line of a claude process's stdout. */
 export type ClaudeOutput =
   | { kind: 'turn-started'; sessionId: string; model: string }
+  /** claude read one of our stdin messages. It echoes them in the order it reads them, so this acknowledges the oldest unacknowledged one. */
+  | { kind: 'message-consumed'; text: string }
   | { kind: 'text'; text: string }
   | { kind: 'tool-use'; toolUseId: string; name: string; input: unknown }
   | { kind: 'tool-result'; toolUseId: string; output: string; isError: boolean }
@@ -13,7 +15,16 @@ export type ClaudeOutput =
   | { kind: 'turn-ended'; isError: boolean; result: string };
 
 /** The flags that make `claude -p` speak stream-json in both directions. */
-export const streamJsonArgs = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
+export const streamJsonArgs = [
+  '-p',
+  '--input-format',
+  'stream-json',
+  '--output-format',
+  'stream-json',
+  '--verbose',
+  // Echoes each stdin message on stdout at the moment claude reads it, which tells us it was not lost.
+  '--replay-user-messages',
+];
 
 export function encodeUserMessage(text: string): string {
   return JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
@@ -42,6 +53,7 @@ const contentBlock = z.union([
 ]);
 
 const conversationLine = z.object({
+  isReplay: z.boolean().optional(),
   parent_tool_use_id: z.string().nullable().optional(),
   error: z.string().optional(),
   message: z.object({ content: z.union([z.string(), z.array(contentBlock)]) }),
@@ -83,6 +95,11 @@ function parseConversationLine(from: 'assistant' | 'user', json: unknown): Claud
   if (!parsed.success || parsed.data.parent_tool_use_id) return [];
   const { content } = parsed.data.message;
   const blocks = typeof content === 'string' ? [] : content;
+
+  // An echo is never a reply: it is our own message coming back.
+  if (from === 'user' && parsed.data.isReplay) {
+    return [{ kind: 'message-consumed', text: typeof content === 'string' ? content : blocks.map(blockText).join('') }];
+  }
 
   if (parsed.data.error === 'authentication_failed') {
     return [{ kind: 'sign-in-failed', text: blocks.map(blockText).join('') }];

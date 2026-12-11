@@ -1,10 +1,12 @@
 // The Janko MCP server over the SDK's in-memory transport, against a real Janko API server on port 0.
+import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openBoard, type Board } from '../../src/core/board';
 import type { Agent, Channel } from '../../src/core/model';
 import { JankoApi } from '../../src/mcp/api-client';
+import { defaultGuestName, lazyGuestId } from '../../src/mcp/guest';
 import { createJankoMcpServer, type Identity } from '../../src/mcp/server';
 import { startServer, type RunningServer } from '../../src/server/server';
 
@@ -30,20 +32,20 @@ function newAgent(name: string): Agent {
   return board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null });
 }
 
-async function connect(who: Identity): Promise<Client> {
+async function connect(who: Identity, api: JankoApi): Promise<Client> {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createJankoMcpServer(new JankoApi(server.url, who.id), who).connect(serverSide);
+  await createJankoMcpServer(api, who).connect(serverSide);
   const client = new Client({ name: 'test', version: '1.0.0' });
   await client.connect(clientSide);
   clients.push(client);
   return client;
 }
 
-const asAgent = (agent: Agent) => connect({ kind: 'agent', id: agent.id });
+const asAgent = (agent: Agent) => connect({ kind: 'agent', id: agent.id }, new JankoApi(server.url, agent.id));
 
 async function guestClient(name: string): Promise<Client> {
   const guest = await JankoApi.registerGuest(server.url, name);
-  return connect({ kind: 'guest', id: guest.id });
+  return connect({ kind: 'guest' }, new JankoApi(server.url, guest.id));
 }
 
 async function use(client: Client, name: string, args: Record<string, unknown> = {}) {
@@ -201,6 +203,50 @@ describe('writing to the Board', () => {
   });
 });
 
+describe('a Guest that starts before Janko is running', () => {
+  /** An address nothing listens on, until a Janko is started there. */
+  async function freePort(): Promise<number> {
+    const probe = await startServer({ board: openBoard(':memory:'), port: 0 });
+    const { port } = probe;
+    await probe.close();
+    return port;
+  }
+
+  it('keeps running, answers tool calls with a clear error, and works once Janko is up', async () => {
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    const client = await connect({ kind: 'guest' }, new JankoApi(url, lazyGuestId(url, 'guest-early')));
+
+    const down = await use(client, 'list_channels');
+    expect(down.isError).toBe(true);
+    expect(down.text).toContain('Cannot reach Janko');
+    expect(board.listGuests()).toEqual([]);
+
+    const late = await startServer({ board, port });
+    try {
+      const up = await use(client, 'post', { channel: 'build', markdown: 'Now I can reach you' });
+      expect(up.isError).toBe(false);
+      expect(board.listGuests().map((g) => g.name)).toEqual(['guest-early']);
+      expect(board.listThreads(channel.id).at(-1)?.createdBy).toMatchObject({ kind: 'guest' });
+    } finally {
+      await late.close();
+    }
+  });
+});
+
+describe('the default Guest name', () => {
+  it('names the folder and ends in four random characters, so two Guests in one folder differ', () => {
+    expect(defaultGuestName(path.join('code', 'notes'), () => 'ab12')).toBe('guest-notes-ab12');
+    const names = new Set(Array.from({ length: 20 }, () => defaultGuestName(path.join('code', 'notes'))));
+    expect(names.size).toBeGreaterThan(1);
+    for (const name of names) expect(name).toMatch(/^guest-notes-[0-9a-f]{4}$/);
+  });
+
+  it('copes with a folder that has no name, such as a drive root', () => {
+    expect(defaultGuestName(path.parse(process.cwd()).root, () => 'ab12')).toBe('guest-root-ab12');
+  });
+});
+
 describe('Guests', () => {
   it('register by name, keep the same identity for the same name, and write as a Guest', async () => {
     const first = await JankoApi.registerGuest(server.url, 'guest-notes');
@@ -208,9 +254,21 @@ describe('Guests', () => {
     expect(again.id).toBe(first.id);
     expect(board.listGuests().map((g) => g.name)).toEqual(['guest-notes']);
 
-    const client = await connect({ kind: 'guest', id: first.id });
+    const client = await guestClient('guest-notes');
     await use(client, 'post', { channel: 'build', markdown: 'Hello from outside' });
     expect(board.listThreads(channel.id)[0]?.createdBy).toEqual({ kind: 'guest', guestId: first.id });
+  });
+
+  it('cannot set Labels through post: the tool has no labels parameter and a labels argument is not applied', async () => {
+    const guest = await guestClient('visitor');
+    const agent = await asAgent(newAgent('ada'));
+
+    const postShape = async (client: Client) => (await client.listTools()).tools.find((t) => t.name === 'post')?.inputSchema.properties ?? {};
+    expect(Object.keys(await postShape(guest))).toEqual(['channel', 'markdown', 'title']);
+    expect(Object.keys(await postShape(agent))).toContain('labels');
+
+    await use(guest, 'post', { channel: 'build', markdown: 'Sneaky', labels: { kind: 'bug' } });
+    expect(board.listThreads(channel.id).find((t) => t.title === 'Sneaky')).toMatchObject({ labels: {}, createdBy: { kind: 'guest' } });
   });
 
   it('can read and post but is not offered set_labels', async () => {

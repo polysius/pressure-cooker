@@ -57,6 +57,8 @@ export interface Snapshot {
   agents: Agent[];
   guests: Guest[];
   settings: Settings;
+  /** Deliveries the loop guard holds, by Agent id. Only Agents with some held are listed. */
+  heldDeliveries: Record<AgentId, number>;
   seq: Seq;
 }
 
@@ -185,6 +187,7 @@ export class Board {
       agents: this.listAgents(),
       guests: this.listGuests(),
       settings: this.getSettings(),
+      heldDeliveries: this.heldDeliveries(),
       seq: this.latestSeq(),
     };
   }
@@ -358,6 +361,14 @@ export class Board {
       this.append({ type: 'message', message });
       return message;
     });
+  }
+
+  /** Tool Messages whose output has not come, oldest first. After a restart, none of them can still be running. */
+  listOpenToolCalls(): Message[] {
+    return this.db
+      .prepare("select * from messages where json_extract(body, '$.kind') = 'tool' and json_extract(body, '$.output') is null order by n")
+      .all()
+      .map(messageFromRow);
   }
 
   /** `null` removes a key; any other value sets it. Keys not in the patch stay. */
@@ -610,8 +621,18 @@ export class Board {
 
   /** The Owner spoke: the count restarts and held Deliveries go ahead of the Owner's own Message. */
   private resetLoopGuard(agentId: AgentId): void {
+    const wasHeld = this.heldCount(agentId) > 0;
     this.db.prepare('update agents set loop_count = 0 where id = ?').run(agentId);
     this.db.prepare("update deliveries set state = 'pending' where agent_id = ? and state = 'held'").run(agentId);
+    // Tell the Owner's screen that the warning is over.
+    if (wasHeld) this.append({ type: 'loop-guard', agentId, heldCount: 0 });
+  }
+
+  private heldDeliveries(): Record<AgentId, number> {
+    const rows = this.db
+      .prepare("select agent_id, count(*) as n from deliveries where state = 'held' group by agent_id")
+      .all();
+    return Object.fromEntries(rows.map((row) => [String(row.agent_id), Number(row.n)]));
   }
 
   private heldCount(agentId: AgentId): number {

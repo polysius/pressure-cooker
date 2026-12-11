@@ -35,5 +35,6 @@ export const labelsSchema = z.record(z.string(), z.string());
 
 export const settingsSchema = z.object({
   loopLimit: z.number().int().min(1),
-  idleTimeoutMinutes: z.number().int().min(1),
+  // A day. Node's timers fire at once past about 24 days, which would stop an Agent's process as soon as it went Idle.
+  idleTimeoutMinutes: z.number().int().min(1).max(1440),
 });

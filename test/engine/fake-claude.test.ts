@@ -48,6 +48,8 @@ function startFake() {
   });
   return {
     say: (text: string) => child.stdin.write(encodeUserMessage(text)),
+    /** Both messages arrive in one chunk of stdin. */
+    sayTogether: (...texts: string[]) => child.stdin.write(texts.map(encodeUserMessage).join('')),
     interrupt: () => child.stdin.write(encodeInterrupt('req_1')),
     waitUntil: (predicate: (outputs: ClaudeOutput[]) => boolean) =>
       new Promise<void>((resolve) => {
@@ -68,6 +70,8 @@ function startFake() {
 
 describe('fake claude matches the real recordings', () => {
   const [plain, toolWithMidTurn, interrupted, afterInterrupt] = recordedTurns('basic');
+  const [firstOfTwo, secondOfTwo] = recordedTurns('back-to-back');
+  const [interruptedWithQueued, answeredAfterInterrupt] = recordedTurns('interrupt-with-queued');
 
   test('a plain reply', async () => {
     const fake = startFake();
@@ -96,6 +100,26 @@ describe('fake claude matches the real recordings', () => {
     await fake.waitUntil(fake.turnsEnded(2));
     expect(kinds(fake.turn(0))).toEqual(kinds(interrupted ?? []));
     expect(kinds(fake.turn(1))).toEqual(kinds(afterInterrupt ?? []));
+  });
+
+  test('two messages written in one chunk become two turns, the second not dropped', async () => {
+    const fake = startFake();
+    fake.sayTogether('Reply with exactly: ONE', 'Reply with exactly: TWO');
+    await fake.waitUntil(fake.turnsEnded(2));
+    expect(kinds(fake.turn(0))).toEqual(kinds(firstOfTwo ?? []));
+    expect(kinds(fake.turn(1))).toEqual(kinds(secondOfTwo ?? []));
+    expect(fake.turn(1).find((o) => o.kind === 'text')).toMatchObject({ text: 'ok: Reply with exactly: TWO' });
+  });
+
+  test('a message written during a tool step starts its own turn when an interrupt ends the step', async () => {
+    const fake = startFake();
+    fake.say('[tool 10000] long step');
+    await fake.waitUntil((all) => all.some((o) => o.kind === 'tool-use'));
+    fake.say('Also say QUEUED.');
+    fake.interrupt();
+    await fake.waitUntil(fake.turnsEnded(2));
+    expect(kinds(fake.turn(0))).toEqual(kinds(interruptedWithQueued ?? []));
+    expect(kinds(fake.turn(1))).toEqual(kinds(answeredAfterInterrupt ?? []));
   });
 
   test('a missing sign-in', async () => {

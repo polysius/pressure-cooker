@@ -122,6 +122,7 @@ export function reducer(state: BoardState, action: Action): BoardState {
         agents: byId(snapshot.agents),
         guests: byId(snapshot.guests),
         settings: snapshot.settings,
+        heldDeliveries: snapshot.heldDeliveries,
         lastSeq: snapshot.seq,
         selectedChannelId: kept ?? snapshot.channels[0]?.id ?? null,
       };

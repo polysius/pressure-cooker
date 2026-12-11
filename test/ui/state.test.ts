@@ -1,0 +1,38 @@
+// The UI store's reducer, which is plain data in and out.
+import { describe, expect, it } from 'vitest';
+import type { AgentId, LoggedEvent, Seq, Settings } from '../../src/core/model';
+import type { Snapshot } from '../../src/ui/board/api';
+import { initialState, reducer, type BoardState } from '../../src/ui/board/state';
+
+const settings: Settings = { loopLimit: 20, idleTimeoutMinutes: 30 };
+const ada = 'ag_ada' as AgentId;
+
+function snapshot(heldDeliveries: Record<string, number>): Snapshot {
+  return { channels: [], threads: [], agents: [], guests: [], settings, heldDeliveries, seq: 5 as Seq };
+}
+
+function loopGuard(heldCount: number, seq: number): LoggedEvent {
+  return { seq: seq as Seq, at: '2026-01-01T00:00:00.000Z', event: { type: 'loop-guard', agentId: ada, heldCount } };
+}
+
+describe('the loop-guard warning', () => {
+  it('is shown after a reload, because the snapshot carries the held counts', () => {
+    const state = reducer(initialState, { type: 'snapshot', snapshot: snapshot({ [ada]: 3 }) });
+    expect(state.heldDeliveries).toEqual({ [ada]: 3 });
+  });
+
+  it('follows the events: it appears when Deliveries are held and clears when the Owner releases them', () => {
+    let state: BoardState = reducer(initialState, { type: 'snapshot', snapshot: snapshot({}) });
+    state = reducer(state, { type: 'logged', logged: loopGuard(2, 6) });
+    expect(state.heldDeliveries[ada]).toBe(2);
+
+    state = reducer(state, { type: 'logged', logged: loopGuard(0, 7) });
+    expect(state.heldDeliveries[ada]).toBe(0);
+  });
+
+  it('is replaced by a newer snapshot, so a warning cleared while the screen was away does not come back', () => {
+    let state = reducer(initialState, { type: 'snapshot', snapshot: snapshot({ [ada]: 3 }) });
+    state = reducer(state, { type: 'snapshot', snapshot: snapshot({}) });
+    expect(state.heldDeliveries).toEqual({});
+  });
+});

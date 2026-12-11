@@ -213,6 +213,25 @@ describe('loop guard', () => {
     expect(board.listDeliveries(ada.id).slice(-3).map((d) => d.state)).toEqual(['pending', 'pending', 'held']);
   });
 
+  it('tells the Owner the warning is over when the Owner releases held Deliveries, and says nothing when none were held', () => {
+    const { board, ada, fromBob } = setup(2);
+    board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('nothing is held yet') });
+    fromBob('1');
+    fromBob('2');
+    fromBob('3');
+    expect(board.snapshot().heldDeliveries).toEqual({ [ada.id]: 1 });
+
+    board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('carry on') });
+    board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('and again') });
+
+    expect(board.snapshot().heldDeliveries).toEqual({});
+    const guardEvents = board.eventsSince(0).filter((e) => e.event.type === 'loop-guard');
+    expect(guardEvents.map((e) => e.event)).toEqual([
+      { type: 'loop-guard', agentId: ada.id, heldCount: 1 },
+      { type: 'loop-guard', agentId: ada.id, heldCount: 0 },
+    ]);
+  });
+
   it('counts per Agent: holding Ada does not hold Bob', () => {
     const { board, ada, bob, fromBob } = setup(1);
     fromBob('1');

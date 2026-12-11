@@ -2,7 +2,7 @@
 import type { Board } from '../core/board';
 import { deliveryTargetId } from '../core/delivery';
 import type { AgentId, LoggedEvent } from '../core/model';
-import { AgentRunner, type LaunchConfig, type McpLaunch, type Timing } from './agent-runner';
+import { AgentRunner, TOOL_STOPPED_OUTPUT, type LaunchConfig, type McpLaunch, type Timing } from './agent-runner';
 import type { ClaudeCommand } from './claude-process';
 
 export interface EngineOptions {
@@ -14,7 +14,10 @@ export interface EngineOptions {
   baseEnv?: NodeJS.ProcessEnv;
   /** Overrides `settings.idleTimeoutMinutes`, in milliseconds. */
   idleTimeoutMs?: number;
-  settleMs?: number;
+  /** How long after a turn ends to wait for claude to read what was written to it before writing it again. */
+  redeliverMs?: number;
+  /** The longest shutdown waits for processes to end. Default 5000. */
+  shutdownTimeoutMs?: number;
   stopGraceMs?: number;
 }
 
@@ -31,7 +34,7 @@ export class AgentEngine {
     this.options = options;
     this.timing = {
       idleTimeoutMs: options.idleTimeoutMs ?? null,
-      settleMs: options.settleMs ?? 1500,
+      redeliverMs: options.redeliverMs ?? 1500,
       stopGraceMs: options.stopGraceMs ?? 5000,
     };
   }
@@ -45,12 +48,21 @@ export class AgentEngine {
       jankoUrl,
       baseEnv: this.options.baseEnv ?? process.env,
     };
+    // The processes of the last run are gone, so a tool line it left open will never get its result.
+    for (const message of this.board.listOpenToolCalls()) {
+      this.board.updateToolCall({ messageId: message.id, output: TOOL_STOPPED_OUTPUT, isError: true });
+    }
     // An Agent left Working was cut off when the last run ended.
     for (const agent of this.board.listAgents()) {
       if (agent.status === 'working') this.board.setAgentStatus(agent.id, 'idle');
     }
     this.unsubscribe = this.board.subscribe((event) => this.onBoardEvent(event));
-    for (const agent of this.board.listAgents()) this.runnerFor(agent.id).deliverPending();
+    for (const agent of this.board.listAgents()) {
+      const runner = this.runnerFor(agent.id);
+      // Only a new Message from the Owner wakes an Ended Agent, not one that was waiting when it ended.
+      if (agent.status === 'ended') runner.noteEnded();
+      else runner.deliverPending();
+    }
   }
 
   stop(agentId: AgentId): void {
@@ -61,11 +73,20 @@ export class AgentEngine {
     this.runnerFor(agentId).end();
   }
 
-  /** Kills every process and leaves Working Agents Idle. Call it before the Board closes. */
+  /**
+   * Kills every process and leaves Working Agents Idle. Call it before the Board closes.
+   * Every process is killed at once, and waiting for them stops after `shutdownTimeoutMs`, so quitting cannot hang.
+   */
   async shutdown(): Promise<void> {
     this.unsubscribe?.();
     this.unsubscribe = null;
-    await Promise.all([...this.runners.values()].map((runner) => runner.shutdown()));
+    const stopped = Promise.all([...this.runners.values()].map((runner) => runner.shutdown()));
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise((resolve) => {
+      giveUp = setTimeout(resolve, this.options.shutdownTimeoutMs ?? 5000);
+    });
+    await Promise.race([stopped, timedOut]);
+    clearTimeout(giveUp);
   }
 
   private runnerFor(agentId: AgentId): AgentRunner {
