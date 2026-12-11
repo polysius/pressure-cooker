@@ -61,6 +61,7 @@ export function moveHighlight(index: number, count: number, direction: 'previous
 /** The text with the mention replaced by `@name` and a space, and where the caret goes. */
 export function insertMention(text: string, mention: ActiveMention, name: string): { text: string; caret: number } {
   const end = mention.start + 1 + mention.query.length;
-  const inserted = `@${name} `;
+  // A name with whitespace is quoted, so the server reads it as one name.
+  const inserted = /\s/.test(name) ? `@"${name}" ` : `@${name} `;
   return { text: text.slice(0, mention.start) + inserted + text.slice(end), caret: mention.start + inserted.length };
 }

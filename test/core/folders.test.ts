@@ -57,6 +57,12 @@ describe('folderNameFrom', () => {
   });
 });
 
+describe('folderNameFrom with a quoted mention', () => {
+  it('drops the quoted mention whole', () => {
+    expect(folderNameFrom('@janko @"My Project" fix it')).toBe('fix-it');
+  });
+});
+
 describe('uniqueFolderName', () => {
   it('keeps a free name and counts up from -2 otherwise', () => {
     expect(uniqueFolderName('doom', [])).toBe('doom');
@@ -101,6 +107,12 @@ describe('mentionedFolder', () => {
 
   it('takes the first mention that names a folder, in the folder\'s own spelling', () => {
     expect(mentionedFolder('@a @DOOM @my.project', ['my.project', 'Doom'])).toBe('Doom');
+  });
+
+  it('matches a quoted name with spaces, ignoring case', () => {
+    expect(mentionedFolder('@janko @"personal site" fix it', existing)).toBe('Personal Site');
+    expect(mentionedFolder('@"nope" @doom', existing)).toBe('doom');
+    expect(mentionedFolder('@"Personal Site".', existing)).toBe('Personal Site');
   });
 
   it('never adopts a folder named janko', () => {
@@ -176,6 +188,18 @@ describe('FolderStore', () => {
     it('gives a Thread whose text has no words the name thread', () => {
       expect(path.basename(store.folderForNewThread(channel, '@janko', []))).toBe('thread');
       expect(path.basename(store.folderForNewThread(channel, '@janko', ['thread']))).toBe('thread-2');
+    });
+
+    it('adopts a folder with spaces from a quoted mention', () => {
+      const mine = path.join(root, 'personal', 'My Project');
+      fs.mkdirSync(mine, { recursive: true });
+      expect(store.folderForNewThread(channel, '@janko @"my project" fix it', [])).toBe(mine);
+    });
+
+    it('counts a file of the same name as taken', () => {
+      const folder = store.ensureChannelFolder(channel);
+      fs.writeFileSync(path.join(folder, 'fix-it'), 'a file');
+      expect(path.basename(store.folderForNewThread(channel, '@janko fix it', []))).toBe('fix-it-2');
     });
 
     it('adopts an @-mentioned folder as it is, without making another or touching its contents', () => {

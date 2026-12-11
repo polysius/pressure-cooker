@@ -1,11 +1,11 @@
 import { app, BrowserWindow, dialog, Notification as ToastNotification } from 'electron';
-import os from 'node:os';
 import path from 'node:path';
 import { openBoard } from '../core/board';
 import { FolderStore } from '../core/folders';
 import { AgentEngine } from '../engine/engine';
 import { startServer, type RunningServer } from '../server/server';
 import { type Notification } from './notifications';
+import { defaultRootFolder } from './defaultRoot';
 import { watchBoard } from './notifier';
 
 // Test runs point PRESSURE_COOKER_DATA_DIR at a scratch folder so they never touch the real Board.
@@ -72,8 +72,8 @@ async function pickFolder(options: { title?: string; defaultPath?: string }): Pr
 async function start(): Promise<RunningServer> {
   const dataDir = app.getPath('userData');
   // Test runs set PRESSURE_COOKER_ROOT to a scratch folder, so they never make folders in the Owner's home.
-  const defaultRootFolder = process.env.PRESSURE_COOKER_ROOT ?? path.join(os.homedir(), 'Pressure Cooker');
-  const board = openBoard(path.join(dataDir, 'board.sqlite'), { defaultRootFolder });
+  const defaultRoot = defaultRootFolder();
+  const board = openBoard(path.join(dataDir, 'board.sqlite'), { defaultRootFolder: defaultRoot });
   const folders = new FolderStore(() => board.getSettings().rootFolder);
   board.seedDefaultChannels();
   // Before the engine starts, so every Agent's folder exists when it is woken.
