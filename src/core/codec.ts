@@ -27,6 +27,14 @@ export const messageBodySchema = z.discriminatedUnion('kind', [
     isError: z.boolean(),
   }),
   z.object({ kind: z.literal('notice'), text: z.string() }),
+  z.object({
+    kind: z.literal('run-card'),
+    command: z.string(),
+    brief: z.string(),
+    freshSession: z.boolean(),
+    state: z.enum(['waiting', 'ran', 'dismissed', 'replaced']),
+    ranMessageId: messageIdSchema.nullable(),
+  }),
 ]);
 
 export const taskStatusSchema = z.discriminatedUnion('state', [

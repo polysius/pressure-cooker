@@ -8,6 +8,7 @@ import { ZodError } from 'zod';
 import { resolveAgentChoice } from '../core/agent-choice';
 import { type Board, BoardError, type BoardErrorCode } from '../core/board';
 import { type FolderStore, type MovedRoot, planRootMove, RootMoveError, type RootMove, stillInNewRoot } from '../core/folders';
+import { isRunReply } from '../core/run-card';
 import { startsAgentOnNewThread, startsAgentOnReply } from '../core/start-rules';
 import type { AgentId, Author, Channel, ChannelId, GuestId, LoggedEvent, ThreadId } from '../core/model';
 import { type AgentControl, agentRoutes } from './agentRoutes';
@@ -24,6 +25,7 @@ import {
   settingsPatchBody,
   updateChannelBody,
 } from './schemas';
+import { runCardRoutes } from './runCardRoutes';
 import { serveStatic } from './staticFiles';
 import { taskRoutes } from './taskRoutes';
 
@@ -172,6 +174,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
   const asThreadId = (id: string) => id as ThreadId;
 
   let rootMoving = false;
+  const runCards = runCardRoutes(board, options.agents);
 
   const routes: Route[] = [
     route('GET', '/api/health', () => ok({ ok: true })),
@@ -231,6 +234,9 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       const threadId = asThreadId(ctx.params.id ?? '');
       const thread = board.getThread(threadId);
       if (!thread) throw new BoardError('not-found', `No thread ${threadId}`);
+      // The Owner's whole reply `yes` or `run` runs the waiting card with the values it holds. The reply itself is not posted.
+      const waitingCard = ctx.caller.kind === 'owner' && isRunReply(markdown) ? board.waitingRunCard(threadId) : null;
+      if (waitingCard) return ok(runCards.runCard(waitingCard.id, {}), 201);
       if (!startsAgentOnReply(ctx.caller, thread, markdown)) {
         return ok(board.postMessage({ threadId, author: ctx.caller, body: { kind: 'text', markdown } }), 201);
       }
@@ -285,6 +291,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       }
     }),
 
+    ...runCards.routes.map((r) => route(r.method, r.path, r.handler)),
     ...taskRoutes(board).map((r) => route(r.method, r.path, r.handler)),
     ...(options.agents ? agentRoutes(board, options.agents).map((r) => route(r.method, r.path, r.handler)) : []),
   ];

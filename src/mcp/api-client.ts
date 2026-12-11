@@ -116,6 +116,11 @@ export class BoardApi {
     return this.request('POST', `/api/threads/${encodeURIComponent(threadId)}/messages`, messageSchema, { markdown });
   }
 
+  /** An Agent proposes a skill only the Owner may start, in its own Thread. The Owner runs it. */
+  postRunCard(threadId: ThreadId, input: { command: string; brief: string; freshSession: boolean }): Promise<Message> {
+    return this.request('POST', `/api/threads/${encodeURIComponent(threadId)}/run-cards`, messageSchema, input);
+  }
+
   /** `null` removes a label. */
   setLabels(threadId: ThreadId, patch: Record<string, string | null>): Promise<Thread> {
     return this.request('PATCH', `/api/threads/${encodeURIComponent(threadId)}/labels`, threadSchema, patch);
