@@ -450,11 +450,13 @@ describe('applyRootMove', () => {
     return thread?.kind === 'agent' ? thread.folder : null;
   };
 
-  it('sets the root and moves the Thread folders inside the old root, leaving the others', () => {
+  it('sets the root and moves the Thread folders inside a moved Channel folder, leaving the others', () => {
     const { board, channel } = newBoardWithChannel();
     const inside = newAgent(board, channel.id, 'ada');
     const outside = newAgent(board, channel.id, 'bo');
     const sameName = newAgent(board, channel.id, 'cy');
+    const loose = newAgent(board, channel.id, 'di');
+    const atChannel = newAgent(board, channel.id, 'ed');
     // newAgent gives every Thread C:\code, so each is put in place by writing its folder.
     const set = (agent: typeof inside, folder: string) => {
       const db = (board as unknown as { db: DatabaseSync }).db;
@@ -463,22 +465,32 @@ describe('applyRootMove', () => {
     set(inside, `${testRootFolder}\\build\\fix`);
     set(outside, 'C:\\elsewhere\\fix');
     set(sameName, `${testRootFolder.toUpperCase()}-more\\fix`);
+    // A v1 project folder under the old root, outside every Channel folder.
+    set(loose, `${testRootFolder}\\loose\\proj`);
+    set(atChannel, `${testRootFolder.toUpperCase()}/build`);
     const seen: LoggedEvent[] = [];
     board.subscribe((event) => seen.push(event));
+    const move = {
+      from: testRootFolder,
+      to: 'D:\\new root',
+      folders: [{ from: `${testRootFolder}\\build`, to: 'D:\\new root\\build' }],
+    };
 
-    const settings = board.applyRootMove(testRootFolder, 'D:\\new root');
+    const settings = board.applyRootMove(move);
 
     expect(settings.rootFolder).toBe('D:\\new root');
     expect(board.getSettings().rootFolder).toBe('D:\\new root');
     expect(folderOf(board, inside.threadId)).toBe('D:\\new root\\build\\fix');
     expect(folderOf(board, outside.threadId)).toBe('C:\\elsewhere\\fix');
     expect(folderOf(board, sameName.threadId)).toBe(`${testRootFolder.toUpperCase()}-more\\fix`);
-    expect(seen.map((logged) => logged.event.type)).toEqual(['settings', 'thread']);
+    expect(folderOf(board, loose.threadId)).toBe(`${testRootFolder}\\loose\\proj`);
+    expect(folderOf(board, atChannel.threadId)).toBe('D:\\new root\\build');
+    expect(seen.map((logged) => logged.event.type)).toEqual(['settings', 'thread', 'thread']);
   });
 
   it('refuses a root that is not a full path, and changes nothing', () => {
     const { board } = newBoardWithChannel();
-    expect(() => board.applyRootMove(testRootFolder, 'relative')).toThrow(BoardError);
+    expect(() => board.applyRootMove({ from: testRootFolder, to: 'relative', folders: [] })).toThrow(BoardError);
     expect(board.getSettings().rootFolder).toBe(testRootFolder);
   });
 });

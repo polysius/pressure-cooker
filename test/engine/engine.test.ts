@@ -34,6 +34,8 @@ interface SetupOptions {
   shutdownTimeoutMs?: number;
   /** Replaces the fake claude. */
   claude?: ClaudeCommand;
+  /** The longest `pause` waits for processes to exit. */
+  pauseTimeoutMs?: number;
   /** Leave the engine stopped, so a test can prepare the Board first. */
   start?: boolean;
 }
@@ -77,6 +79,7 @@ function setup(options: SetupOptions = {}): Harness {
     redeliverMs: options.redeliverMs ?? 400,
     ...(options.shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs: options.shutdownTimeoutMs }),
     stopGraceMs: 2000,
+    ...(options.pauseTimeoutMs === undefined ? {} : { pauseTimeoutMs: options.pauseTimeoutMs }),
   });
   if (options.start !== false) engine.start('http://127.0.0.1:4317');
 
@@ -676,6 +679,36 @@ describe('pause', () => {
 
     h.engine.resume();
     await until(() => h.replies(agent).length === 1, 'the answer after resume');
+  });
+  it('still delivers to the next Agent when one Agent fails to start on resume', async () => {
+    const h = setup();
+    const ada = h.createAgent('ada');
+    const bo = h.createAgent('bo');
+    expect(await h.engine.pause()).toBe(true);
+    // The MCP config of ada is a folder, so writing it fails when ada's process starts.
+    fs.mkdirSync(path.join(h.dataDir, 'mcp', `${ada.id}.json`), { recursive: true });
+    h.say(ada, 'hi');
+    h.say(bo, 'hi');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(() => h.engine.resume()).not.toThrow();
+
+    await until(() => h.replies(bo).length === 1, 'the answer of the Agent that could start');
+    expect(h.board.pendingDeliveries(bo.id)).toHaveLength(0);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it('resolves false and resumes when the processes do not exit within the time limit', async () => {
+    const h = setup({ pauseTimeoutMs: 100 });
+    const agent = await startAndAnswer(h, 'hello');
+    vi.spyOn(AgentRunner.prototype, 'pause').mockImplementation(() => new Promise(() => {}));
+
+    expect(await h.engine.pause()).toBe(false);
+    vi.restoreAllMocks();
+
+    h.say(agent, 'again');
+    await until(() => h.replies(agent).length === 2, 'the answer after the timeout resumed the engine');
   });
 });
 
