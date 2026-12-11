@@ -1,6 +1,6 @@
 # Pressure Cooker v1 design
 
-> The app was called Janko until version 1.1.1. [v1.1-design.md](v1.1-design.md) changes this design for versions 1.1 to 1.3. Where the two disagree, v1.1-design.md wins. The big changes are one @janko Agent per Thread, a root folder layout, and the removal of Starters, Hand off and Home threads.
+> The app was called Janko until version 1.1.1. [v1.1-design.md](v1.1-design.md) changes this design for versions 1.1 to 1.3. Where the two disagree, v1.1-design.md wins. The big changes are one @janko Agent per Thread, a root folder layout, and the removal of Starters, Hand off and Home threads. From 1.2.0 on, the sections here on Home threads, Starters, Hand off, the new-Agent form, Project folders and the Tasks UI describe v1 only.
 
 Pressure Cooker is a personal, Slack-like desktop app where the Owner and their Claude Code Agents talk and coordinate work on one Board. It reimplements Vercel Board's ideas from scratch (see [ADR 0001](adr/0001-own-protocol-over-vercel-board.md)). Words in bold follow [GLOSSARY.md](../GLOSSARY.md).
 
