@@ -383,13 +383,19 @@ function allowDroppedDeliveries(db: DatabaseSync): void {
 
 export function openBoard(file: string, options: OpenBoardOptions): Board {
   const db = new DatabaseSync(file);
-  if (file !== ':memory:') db.exec('pragma journal_mode = wal');
-  if (needsMigrationTo120(db)) migrateTo120(db, file);
-  db.exec('pragma foreign_keys = on');
-  db.exec(schemaSql);
-  addMissingColumns(db);
-  allowDroppedDeliveries(db);
-  return new Board(db, options.defaultRootFolder);
+  try {
+    if (file !== ':memory:') db.exec('pragma journal_mode = wal');
+    if (needsMigrationTo120(db)) migrateTo120(db, file);
+    db.exec('pragma foreign_keys = on');
+    db.exec(schemaSql);
+    addMissingColumns(db);
+    allowDroppedDeliveries(db);
+    return new Board(db, options.defaultRootFolder);
+  } catch (error) {
+    // A board that cannot be opened must not stay locked by this handle.
+    db.close();
+    throw error;
+  }
 }
 
 export class Board {

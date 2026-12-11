@@ -11,9 +11,10 @@ const EMPTY_NAME = 'thread';
 const MENTION = /(?<!\w)@([^\s@]+)/g;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
 
-// Characters Windows does not allow in a name, plus control characters.
+// Characters Windows does not allow in a name, plus control characters. Tab, newline and the like are left for the
+// whitespace rule, so they join words with a hyphen instead of gluing them together.
 // eslint-disable-next-line no-control-regex
-const FORBIDDEN_CHARACTERS = /[<>:"/\\|?*\u0000-\u001f]/g;
+const FORBIDDEN_CHARACTERS = /[<>:"/\\|?*\u0000-\u0008\u000e-\u001f]/g;
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
 
