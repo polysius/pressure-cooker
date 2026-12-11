@@ -296,6 +296,41 @@ describe('PATCH /api/settings: rootFolder', () => {
   });
 });
 
+describe('PATCH /api/settings: who and where', () => {
+  it('refuses a caller that is not the Owner', async () => {
+    const agent = newAgent(board, channel.id);
+    const { status, json } = await call('PATCH', '/api/settings', { loopLimit: 3 }, { 'X-Janko-As': agent.id });
+    expect(status).toBe(403);
+    expect(json.error).toBe('Only the Owner can change Settings.');
+    expect(board.getSettings().loopLimit).not.toBe(3);
+  });
+});
+
+describe('a Thread folder that cannot be made', () => {
+  it('answers 500 with the reason and saves no Message, for a new Thread', async () => {
+    fs.rmSync(channelFolder(), { recursive: true, force: true });
+    fs.writeFileSync(channelFolder(), 'a file where the Channel folder should be');
+
+    const { status, json } = await call('POST', '/api/threads', { channelId: channel.id, markdown: '@janko go' });
+
+    expect(status).toBe(500);
+    expect(json.error).toMatch(/^Could not make the folder for this Thread: /);
+    expect(board.listThreads()).toEqual([]);
+  });
+
+  it('answers the same for a reply that starts an Agent in a Note', async () => {
+    const note = (await call('POST', '/api/threads', { channelId: channel.id, markdown: 'just a note' })).json.thread;
+    fs.rmSync(channelFolder(), { recursive: true, force: true });
+    fs.writeFileSync(channelFolder(), 'a file');
+
+    const { status, json } = await call('POST', `/api/threads/${note.id}/messages`, { markdown: '@janko go' });
+
+    expect(status).toBe(500);
+    expect(json.error).toMatch(/^Could not make the folder for this Thread: /);
+    expect(board.listMessages(note.id)).toHaveLength(1);
+  });
+});
+
 describe('stop, end and model', () => {
   async function newThreadAgent() {
     return board.getAgent((await call('POST', '/api/threads', { channelId: channel.id, markdown: '@janko go' })).json.thread.agentId)!;

@@ -9,7 +9,7 @@ import { resolveAgentChoice } from '../core/agent-choice';
 import { type Board, BoardError, type BoardErrorCode } from '../core/board';
 import type { FolderStore } from '../core/folders';
 import { startsAgentOnNewThread, startsAgentOnReply } from '../core/start-rules';
-import type { AgentId, Author, ChannelId, GuestId, LoggedEvent, ThreadId } from '../core/model';
+import type { AgentId, Author, Channel, ChannelId, GuestId, LoggedEvent, ThreadId } from '../core/model';
 import { type AgentControl, agentRoutes } from './agentRoutes';
 import {
   createChannelBody,
@@ -157,6 +157,16 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
   }
 
   // Path ids are only looked up, so a wrong one ends in a 404 from the Board.
+  /** The folder for a Thread's Agent. A folder that cannot be made is reported in words, and the Message is not saved. */
+  function makeThreadFolder(channel: Channel, text: string, taken: readonly string[], nameFrom?: string): string {
+    try {
+      return folders.folderForNewThread(channel, text, taken, nameFrom);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new HttpError(500, `Could not make the folder for this Thread: ${reason}`);
+    }
+  }
+
   const asChannelId = (id: string) => id as ChannelId;
   const asThreadId = (id: string) => id as ThreadId;
 
@@ -198,7 +208,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       const channel = board.getChannel(note.channelId);
       if (!channel) throw new BoardError('not-found', `No channel ${note.channelId}`);
       const taken = takenFolderNames(channel.id);
-      const folder = folders.folderForNewThread(channel, note.markdown, taken);
+      const folder = makeThreadFolder(channel, note.markdown, taken);
       const started = board.createAgentThread({
         channelId: channel.id,
         markdown: note.markdown,
@@ -226,7 +236,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       if (!channel) throw new BoardError('not-found', `No channel ${thread.channelId}`);
       const root = board.listMessages(threadId).find((m) => m.body.kind === 'text');
       const taken = takenFolderNames(channel.id);
-      const folder = folders.folderForNewThread(channel, markdown, taken, root?.body.kind === 'text' ? root.body.markdown : markdown);
+      const folder = makeThreadFolder(channel, markdown, taken, root?.body.kind === 'text' ? root.body.markdown : markdown);
       const started = board.startAgentInNote({ threadId, markdown, folder, ...resolveAgentChoice({}, board.getSettings()) });
       return ok(started.message, 201);
     }),
@@ -238,6 +248,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
 
     route('GET', '/api/settings', () => ok(board.getSettings())),
     route('PATCH', '/api/settings', async (ctx) => {
+      if (ctx.caller.kind !== 'owner') throw new BoardError('forbidden', 'Only the Owner can change Settings.');
       const patch = await ctx.body(settingsPatchBody);
       const rootChanged = patch.rootFolder !== undefined && patch.rootFolder !== board.getSettings().rootFolder;
       const settings = board.updateSettings(patch);

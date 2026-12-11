@@ -289,6 +289,11 @@ function migrateChannels(db: DatabaseSync): void {
   db.exec('drop table channels; alter table channels_new rename to channels;');
 }
 
+// A drive path or a UNC share. A drive-relative `\\foo` is not one, though `path.isAbsolute` accepts it on Windows.
+function isFullPath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value);
+}
+
 function rebuildThreads(db: DatabaseSync): void {
   db.exec(`
     create table threads_new (
@@ -310,10 +315,13 @@ function rebuildThreads(db: DatabaseSync): void {
     );
     insert into threads_new
       select t.id, t.channel_id, t.title, t.labels, t.created_by, t.created_at, t.last_activity_at,
-             case t.kind when 'plain' then 'note' when 'home' then 'agent' else t.kind end,
-             case t.kind when 'home' then (select a.project_folder from agents a where a.id = t.agent_id) end,
-             t.agent_id, t.task_state, t.claimed_by, t.blocked_reason, t.failed_reason, t.assignee
-      from threads t order by t.rowid;
+             case when t.kind = 'plain' then 'note'
+                  when t.kind = 'home' and a.id is not null then 'agent'
+                  when t.kind = 'home' then 'note'
+                  else t.kind end,
+             case when t.kind = 'home' then a.project_folder end,
+             case when t.kind = 'home' and a.id is null then null else t.agent_id end, t.task_state, t.claimed_by, t.blocked_reason, t.failed_reason, t.assignee
+      from threads t left join agents a on a.id = t.agent_id order by t.rowid;
     drop table threads;
     alter table threads_new rename to threads;
     create index if not exists threads_by_channel on threads(channel_id);`);
@@ -1234,7 +1242,7 @@ export class Board {
 
   updateSettings(patch: Partial<Settings>): Settings {
     return this.write(() => {
-      if (patch.rootFolder !== undefined && !path.isAbsolute(patch.rootFolder.trim())) {
+      if (patch.rootFolder !== undefined && !isFullPath(patch.rootFolder.trim())) {
         throw new BoardError('invalid', 'The root folder must be an absolute path.');
       }
       const settings = settingsSchema.parse({ ...this.getSettings(), ...patch });

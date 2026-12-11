@@ -430,10 +430,17 @@ describe('settings', () => {
 
   it('refuses a root folder that is empty or not an absolute path', () => {
     const { board } = newBoardWithChannel();
-    for (const rootFolder of ['', '   ', 'relative\\folder', './here']) {
+    for (const rootFolder of ['', '   ', 'relative\\folder', './here', '\\foo', '\\foo\\bar', '\\\\server']) {
       expect(() => board.updateSettings({ rootFolder }), rootFolder).toThrow();
     }
     expect(board.getSettings().rootFolder).toBe(testRootFolder);
+  });
+
+  it('accepts a drive path and a UNC share', () => {
+    const { board } = newBoardWithChannel();
+    for (const rootFolder of ['D:\\work', 'D:/work', '\\\\server\\share']) {
+      expect(board.updateSettings({ rootFolder }).rootFolder).toBe(rootFolder);
+    }
   });
 });
 
