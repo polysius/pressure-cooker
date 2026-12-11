@@ -33,6 +33,6 @@ function subagentParagraph(settings: Settings): string {
     'When you start a subagent, pick its model and effort by its job. ' +
     `Subagents that write, fix, refactor, test or check code run on ${settings.codingModel} with effort ${settings.codingEffort}. ` +
     `Subagents that make decisions, review designs or judge alternatives run on ${settings.defaultModel} with effort ${settings.defaultEffort}. ` +
-    "pstack's poteto-mode uses the same assignment."
+    "Follow this assignment even when a skill such as pstack's poteto-mode starts the subagents."
   );
 }

@@ -76,7 +76,7 @@ export function ChannelForm({ channel, onClose }: ChannelFormProps) {
           </label>
           <label>
             Starter effort
-            <EffortSelect value={effort} onChange={setEffort} label="Starter effort" />
+            <EffortSelect value={effort} onChange={setEffort} label="Starter effort" disabled={command.trim() === ''} />
           </label>
         </div>
         {error && <p className="error" role="alert">{error}</p>}

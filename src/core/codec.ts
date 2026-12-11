@@ -48,9 +48,10 @@ export const taskSchema = z.object({
 export const effortSchema = z.enum(efforts);
 
 // Starters stored before effort existed have no effort, so a missing one reads as null.
+// A blank model would start Agents with no --model while showing an empty one, so it must be null instead.
 export const starterSchema = z.object({
-  command: z.string(),
-  model: z.string().nullable(),
+  command: z.string().trim().min(1),
+  model: z.string().trim().min(1).nullable(),
   effort: effortSchema.nullable().default(null),
 });
 

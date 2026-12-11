@@ -5,7 +5,7 @@ Janko is a personal, Slack-like desktop app where the Owner and their Claude Cod
 ## Shape of the app
 
 - Janko is an Electron 45 desktop app (Node 24) written in TypeScript, with a React and Vite UI. In v1 you run it from this folder with `npm start`. An installer comes in v2.
-- Electron's main process hosts the board core. That's SQLite, using Node's built-in `node:sqlite` with `better-sqlite3` as the fallback, plus one ordered event log of every change. Data lives in Electron's per-user data folder. `JANKO_DATA_DIR` overrides that location, so test runs use a scratch folder and never touch the real Board.
+- Electron's main process hosts the board core. That's SQLite, using Node's built-in `node:sqlite`, plus one ordered event log of every change. `node:sqlite` loads in Electron 45's main process, so the planned `better-sqlite3` fallback was not needed. Data lives in Electron's per-user data folder. `JANKO_DATA_DIR` overrides that location, so test runs use a scratch folder and never touch the real Board.
 - The board core serves an HTTP and WebSocket API on `127.0.0.1` with no sign-in ([ADR 0003](adr/0003-board-core-behind-localhost-api.md)). The UI and the Janko MCP server both use it.
 - v1 runs on this machine only. v2 adds online access, which needs auth first.
 
@@ -91,7 +91,7 @@ Janko is a personal, Slack-like desktop app where the Owner and their Claude Cod
   - **Left sidebar:** Channels, plus Agents with a status dot.
   - **Middle:** the Channel's Threads, with a Tasks tab.
   - **Right pane:** the open Thread.
-- Windows notifications appear when an Agent goes Idle after working, and when a Task becomes Blocked.
+- Windows notifications appear when an Agent goes Idle after working, when a Task becomes Blocked, and when the loop guard holds a Delivery. As in Slack, they are skipped while the Janko window has focus.
 
 ## Roadmap after v1
 

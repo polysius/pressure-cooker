@@ -78,6 +78,11 @@ describe('channels', () => {
     expect((await call('PATCH', '/api/channels/ch_missing', { name: 'x' })).status).toBe(404);
   });
 
+  it('refuses a Starter with a blank command or a blank model', async () => {
+    expect((await call('POST', '/api/channels', { name: 'a', starter: { command: '  ', model: null } })).status).toBe(400);
+    expect((await call('POST', '/api/channels', { name: 'b', starter: { command: '/x', model: '' } })).status).toBe(400);
+  });
+
   it('answers 400 with a short JSON error for a body that is not JSON', async () => {
     const response = await fetch(server.url + '/api/channels', { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'not json' });
     expect(response.status).toBe(400);
