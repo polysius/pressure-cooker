@@ -1,5 +1,4 @@
 import { app, BrowserWindow, dialog, Notification as ToastNotification } from 'electron';
-import os from 'node:os';
 import path from 'node:path';
 import { openBoard } from '../core/board';
 import { FolderStore } from '../core/folders';
