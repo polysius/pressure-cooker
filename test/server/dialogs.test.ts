@@ -1,5 +1,5 @@
 // The folder picker route, with the native dialog replaced by a stub.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openBoard } from '../../src/core/board';
 import { startServer, type RunningServer } from '../../src/server/server';
 
@@ -60,5 +60,38 @@ describe('POST /api/dialogs/folder', () => {
     await serverWith(async () => null);
     expect((await pick({ title: 5 })).status).toBe(400);
     expect((await pick({ extra: true })).status).toBe(400);
+  });
+
+  it('answers 409 to a second request while a picker is open, and works again after it closes', async () => {
+    let finish: (folder: string | null) => void = () => {};
+    let opened = 0;
+    await serverWith(() => {
+      opened += 1;
+      return new Promise((resolve) => (finish = resolve));
+    });
+    const first = pick({});
+    await vi.waitFor(() => expect(opened).toBe(1));
+
+    expect(await pick({})).toEqual({ status: 409, json: { error: 'A folder picker is already open.' } });
+    expect(opened).toBe(1);
+
+    finish('C:\\Projects\\site');
+    expect(await first).toEqual({ status: 200, json: { path: 'C:\\Projects\\site' } });
+
+    const second = pick({});
+    await vi.waitFor(() => expect(opened).toBe(2));
+    finish(null);
+    expect(await second).toEqual({ status: 200, json: { path: null } });
+  });
+
+  it('answers 500 with the reason when the picker throws, and frees the picker', async () => {
+    let fail = true;
+    await serverWith(async () => {
+      if (fail) throw new Error('no window');
+      return null;
+    });
+    expect(await pick({})).toEqual({ status: 500, json: { error: 'Could not open the folder picker: no window' } });
+    fail = false;
+    expect((await pick({})).status).toBe(200);
   });
 });

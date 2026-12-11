@@ -1,6 +1,6 @@
 // The UI store's reducer, which is plain data in and out.
 import { describe, expect, it } from 'vitest';
-import { defaultSettings, type AgentId, type LoggedEvent, type Seq, type Settings } from '../../src/core/model';
+import { defaultSettings, type AgentId, type LoggedEvent, type Seq, type Settings, type ThreadId } from '../../src/core/model';
 import type { Snapshot } from '../../src/ui/board/api';
 import { initialState, reducer, type BoardState } from '../../src/ui/board/state';
 
@@ -34,5 +34,22 @@ describe('the loop-guard warning', () => {
     let state = reducer(initialState, { type: 'snapshot', snapshot: snapshot({ [ada]: 3 }) });
     state = reducer(state, { type: 'snapshot', snapshot: snapshot({}) });
     expect(state.heldDeliveries).toEqual({});
+  });
+});
+
+describe('opening a Thread', () => {
+  const thread = 'th_one' as ThreadId;
+
+  it('counts every request, so opening the Thread that is already open can still bring its pane back', () => {
+    let state: BoardState = reducer(initialState, { type: 'open-thread', threadId: thread });
+    expect(state.threadOpenRequests).toBe(1);
+    state = reducer(state, { type: 'open-thread', threadId: thread });
+    expect(state.openThreadId).toBe(thread);
+    expect(state.threadOpenRequests).toBe(2);
+  });
+
+  it('does not count closing a Thread', () => {
+    const open = reducer(initialState, { type: 'open-thread', threadId: thread });
+    expect(reducer(open, { type: 'open-thread', threadId: null }).threadOpenRequests).toBe(1);
   });
 });

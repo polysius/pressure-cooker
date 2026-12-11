@@ -1,13 +1,17 @@
 // Puts a Janko shortcut on the Owner's desktop. Usage: npm run shortcut
 // The shortcut runs scripts/launch.vbs, which builds the latest code and opens the app with no terminal window.
-// JANKO_SHORTCUT_DIR writes the shortcut to another folder, which the tests use.
+// JANKO_SHORTCUT_DIR writes the shortcut to another folder instead of the Desktop.
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
 const repo = path.resolve(import.meta.dirname, '..');
 
+// PowerShell writes in the console code page, not UTF-8, so a Desktop path with non-ASCII letters would come back
+// garbled. Switching its output to UTF-8 makes the utf8 decoding below correct.
+const utf8Output = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ';
+
 function powershell(script, env = {}) {
-  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', utf8Output + script], {
     encoding: 'utf8',
     env: { ...process.env, ...env },
   }).trim();

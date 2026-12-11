@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import type { ChannelId } from '../core/model';
 import { BoardProvider, useBoard } from './board/BoardProvider';
 import {
@@ -7,11 +7,12 @@ import {
   SIDEBAR_MAX,
   SIDEBAR_MIN,
   THREAD_DEFAULT,
+  RAIL_WIDTH,
   THREAD_MIN,
-  clampThreadWidth,
-  threadMaxWidth,
+  clampStoredThreadWidth,
+  effectivePaneWidths,
 } from './board/paneLayout';
-import { usePaneLayout } from './board/usePaneLayout';
+import { usePaneLayout, useWindowWidth } from './board/usePaneLayout';
 import { ChannelForm } from './components/ChannelForm';
 import { ChannelPane } from './components/ChannelPane';
 import { ResizeHandle } from './components/ResizeHandle';
@@ -36,10 +37,10 @@ export function App() {
 }
 
 /** The Channel pane takes what is left. The thread pane is a fixed width, or a thin rail when collapsed. */
-function mainColumns(threadOpen: boolean, panes: PaneLayout): string {
+function mainColumns(threadOpen: boolean, panes: PaneLayout, threadWidth: number): string {
   if (!threadOpen) return 'minmax(0, 1fr)';
-  if (panes.threadCollapsed) return 'minmax(0, 1fr) 36px';
-  return `minmax(0, 1fr) max(${THREAD_MIN}px, min(${panes.threadWidth}px, 70vw))`;
+  if (panes.threadCollapsed) return `minmax(0, 1fr) ${RAIL_WIDTH}px`;
+  return `minmax(0, 1fr) ${threadWidth}px`;
 }
 
 function Layout() {
@@ -47,13 +48,21 @@ function Layout() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const close = () => setDialog(null);
   const [panes, setPanes] = usePaneLayout();
+  const windowWidth = useWindowWidth();
+  // What is drawn follows the window. What is remembered is only what the Owner chose.
+  const shown = effectivePaneWidths(panes, windowWidth);
+
+  // A Thread opened from a click, a notification or the URL must not hide behind the collapsed rail.
+  useEffect(() => {
+    if (state.openThreadId) setPanes({ threadCollapsed: false });
+  }, [state.openThreadId, state.threadOpenRequests]);
 
   const channel = state.selectedChannelId ? state.channels[state.selectedChannelId] : undefined;
 
   return (
     <div
       className="layout"
-      style={{ '--sidebar-width': panes.sidebarCollapsed ? '36px' : `${panes.sidebarWidth}px` } as CSSProperties}
+      style={{ '--sidebar-width': panes.sidebarCollapsed ? `${RAIL_WIDTH}px` : `${shown.sidebar}px` } as CSSProperties}
     >
       {state.connection === 'down' && (
         <p className="banner" role="alert">Connection to Janko lost. Reconnecting. What you see may be out of date.</p>
@@ -69,7 +78,7 @@ function Layout() {
         <ResizeHandle
           className="resize-sidebar"
           label="Resize sidebar"
-          width={panes.sidebarWidth}
+          width={shown.sidebar}
           min={SIDEBAR_MIN}
           max={SIDEBAR_MAX}
           defaultWidth={SIDEBAR_DEFAULT}
@@ -77,7 +86,7 @@ function Layout() {
           onResize={(sidebarWidth) => setPanes({ sidebarWidth })}
         />
       )}
-      <main className="main" style={{ gridTemplateColumns: mainColumns(state.openThreadId !== null, panes) }}>
+      <main className="main" style={{ gridTemplateColumns: mainColumns(state.openThreadId !== null, panes, shown.thread) }}>
         {!state.ready ? (
           <p className="empty">Connecting to Janko.</p>
         ) : channel ? (
@@ -101,12 +110,12 @@ function Layout() {
             <ResizeHandle
               className="resize-thread"
               label="Resize thread pane"
-              width={panes.threadWidth}
+              width={shown.thread}
               min={THREAD_MIN}
-              max={threadMaxWidth(window.innerWidth)}
+              max={Math.max(THREAD_MIN, shown.threadMax)}
               defaultWidth={THREAD_DEFAULT}
               growsRightward={false}
-              onResize={(threadWidth) => setPanes({ threadWidth: clampThreadWidth(threadWidth, window.innerWidth) })}
+              onResize={(threadWidth) => setPanes({ threadWidth: clampStoredThreadWidth(threadWidth) })}
             />
             <ThreadPane
               key={state.openThreadId}

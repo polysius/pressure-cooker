@@ -36,6 +36,8 @@ export interface BoardState {
   heldDeliveries: Record<string, number>;
   selectedChannelId: ChannelId | null;
   openThreadId: ThreadId | null;
+  /** Counts every request to open a Thread, so opening the one already open can still bring its pane back. */
+  threadOpenRequests: number;
   lastSeq: Seq;
   connection: Connection;
 }
@@ -51,6 +53,7 @@ export const initialState: BoardState = {
   heldDeliveries: {},
   selectedChannelId: null,
   openThreadId: null,
+  threadOpenRequests: 0,
   lastSeq: 0 as Seq,
   connection: 'connecting',
 };
@@ -153,6 +156,7 @@ export function reducer(state: BoardState, action: Action): BoardState {
       return {
         ...state,
         openThreadId: action.threadId,
+        threadOpenRequests: state.threadOpenRequests + 1,
         selectedChannelId: thread?.channelId ?? state.selectedChannelId,
         messages: { ...state.messages, [action.threadId]: entry },
       };

@@ -109,6 +109,7 @@ function matchesThread(event: LoggedEvent, threadId: string): boolean {
 export async function startServer(options: StartServerOptions): Promise<RunningServer> {
   const { board, uiDir } = options;
   const host = options.host ?? '127.0.0.1';
+  let folderPickerOpen = false;
 
   function resolveCaller(header: string | string[] | undefined): Author {
     const value = Array.isArray(header) ? header[0] : header;
@@ -193,7 +194,18 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       const { pickFolder } = options;
       if (!pickFolder) throw new HttpError(501, 'This Janko cannot open a folder picker.');
       const { title, defaultPath } = await ctx.optionalBody(pickFolderBody);
-      return ok({ path: await pickFolder({ title, defaultPath }) });
+      // Two native pickers at once would stack on each other, and the second would hide behind the first.
+      if (folderPickerOpen) throw new HttpError(409, 'A folder picker is already open.');
+      folderPickerOpen = true;
+      try {
+        return ok({ path: await pickFolder({ title, defaultPath }) });
+      } catch (error) {
+        console.error('Folder picker failed', error);
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new HttpError(500, `Could not open the folder picker: ${reason}`);
+      } finally {
+        folderPickerOpen = false;
+      }
     }),
 
     ...taskRoutes(board).map((r) => route(r.method, r.path, r.handler)),

@@ -28,12 +28,17 @@ function createWindow(url: string): void {
     // __dirname is dist/, so the icon sits one folder up. scripts/make-icon.mjs draws it.
     icon: path.join(__dirname, '..', 'build', 'icon.ico'),
   });
+  // Quitting takes up to 5 s while the Agents stop. A destroyed window must not be touched in that time, by a
+  // second launch, a notification click or a toast check, so the reference goes as soon as the window does.
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
   void mainWindow.loadURL(url);
 }
 
 /** Shows a Windows notification unless the Owner is already looking at Janko, as Slack does. */
 function showNotification(notification: Notification): void {
-  if (mainWindow?.isFocused()) return;
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return;
   const toast = new ToastNotification({ title: notification.title, body: notification.body });
   toast.on('click', () => openThread(notification.threadId));
   toast.show();
@@ -42,11 +47,19 @@ function showNotification(notification: Notification): void {
 
 /** Brings the window forward and points its URL hash at the Thread, which the UI follows. */
 function openThread(threadId: string): void {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-  void mainWindow.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`);
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  void (async () => {
+    // Setting the hash it already has fires no event, so a Thread that is open behind a collapsed pane would stay
+    // hidden. Clearing it in a step of its own makes the change real.
+    await window.webContents.executeJavaScript(`location.hash = ''`);
+    await window.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`);
+  })().catch(() => {
+    // The window closed in between, so there is nothing left to open.
+  });
 }
 
 /** The Browse buttons reach this through POST /api/dialogs/folder, so the UI needs no preload or IPC (ADR 0003). */
@@ -109,7 +122,7 @@ function reportStartupFailure(error: unknown): void {
 }
 
 app.on('second-instance', () => {
-  if (!mainWindow) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
