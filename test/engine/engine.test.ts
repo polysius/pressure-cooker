@@ -386,8 +386,9 @@ describe('failures', () => {
     expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
   });
 
-  it('says so when claude cannot be started at all', async () => {
-    const h = setup({ claude: { command: path.join(os.tmpdir(), 'no-such-claude'), prefixArgs: [] } });
+  // On Windows, Node refuses to spawn a .cmd file without a shell by throwing, not by an error event.
+  it.each(['no-such-claude', 'no-such-claude.cmd'])('says so when claude cannot be started at all (%s)', async (file) => {
+    const h = setup({ claude: { command: path.join(os.tmpdir(), file), prefixArgs: [] } });
     const agent = h.createAgent();
     h.say(agent, 'hello');
     await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the start failure note');

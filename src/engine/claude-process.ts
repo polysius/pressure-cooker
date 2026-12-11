@@ -44,7 +44,8 @@ export function cleanClaudeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 export class ClaudeProcess {
-  private readonly child: ChildProcess;
+  /** Null when spawning threw, which Node does for a Windows .cmd file that it will not run without a shell. */
+  private readonly child: ChildProcess | null;
   private alive = true;
   private interruptCount = 0;
   /** Resolves when the process has ended. */
@@ -52,13 +53,20 @@ export class ClaudeProcess {
 
   constructor(options: ClaudeProcessOptions) {
     const args = [...options.claude.prefixArgs, ...options.args];
-    // No shell: a prompt with quotes and newlines must reach claude as one argument.
-    this.child = spawn(options.claude.command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ['pipe', 'pipe', 'ignore'],
-      windowsHide: true,
-    });
+    let child: ChildProcess | null = null;
+    let spawnError: string | null = null;
+    try {
+      // No shell: a prompt with quotes and newlines must reach claude as one argument.
+      child = spawn(options.claude.command, args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ['pipe', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+    } catch (error) {
+      spawnError = error instanceof Error ? error.message : String(error);
+    }
+    this.child = child;
 
     this.exited = new Promise<void>((resolve) => {
       const finish = (info: ExitInfo) => {
@@ -67,14 +75,16 @@ export class ClaudeProcess {
         options.onExit(info);
         resolve();
       };
-      this.child.once('error', (error) => finish({ code: null, signal: null, startError: error.message }));
-      this.child.once('exit', (code, signal) => finish({ code, signal, startError: null }));
+      // Report asynchronously, so the caller has its reference to this process by then.
+      if (child === null) return void process.nextTick(finish, { code: null, signal: null, startError: spawnError });
+      child.once('error', (error) => finish({ code: null, signal: null, startError: error.message }));
+      child.once('exit', (code, signal) => finish({ code, signal, startError: null }));
     });
 
     // A write to a process that just died fails with EPIPE. The exit event reports that, so this one is not news.
-    this.child.stdin?.on('error', () => {});
-    if (this.child.stdout) {
-      readline.createInterface({ input: this.child.stdout }).on('line', (line) => {
+    child?.stdin?.on('error', () => {});
+    if (child?.stdout) {
+      readline.createInterface({ input: child.stdout }).on('line', (line) => {
         if (!this.alive) return;
         for (const output of parseOutputLine(line)) options.onOutput(output);
       });
@@ -82,28 +92,29 @@ export class ClaudeProcess {
   }
 
   get pid(): number | undefined {
-    return this.child.pid;
+    return this.child?.pid;
   }
 
   send(text: string): void {
-    if (this.alive) this.child.stdin?.write(encodeUserMessage(text));
+    if (this.alive) this.child?.stdin?.write(encodeUserMessage(text));
   }
 
   /** Ends the current step. The process stays alive. */
   interrupt(): void {
     this.interruptCount += 1;
-    if (this.alive) this.child.stdin?.write(encodeInterrupt(`janko-interrupt-${this.interruptCount}`));
+    if (this.alive) this.child?.stdin?.write(encodeInterrupt(`janko-interrupt-${this.interruptCount}`));
   }
 
   /** Kills the process and everything it started. claude starts MCP servers as children, so killing only claude leaves them running. */
   kill(): void {
-    const pid = this.child.pid;
-    if (!this.alive || pid === undefined) return;
+    const { child } = this;
+    const pid = child?.pid;
+    if (!this.alive || !child || pid === undefined) return;
     if (process.platform !== 'win32') {
-      this.child.kill();
+      child.kill();
       return;
     }
     const taskkill = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    taskkill.once('error', () => this.child.kill());
+    taskkill.once('error', () => child.kill());
   }
 }
