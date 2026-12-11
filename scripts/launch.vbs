@@ -1,7 +1,7 @@
 ' Builds the latest Janko and opens it, with no terminal window. The desktop shortcut runs this through wscript.exe.
 Option Explicit
 
-Dim shell, fso, repo, electron, logFile, quote, exitCode
+Dim shell, fso, repo, electron, logFile, quote, exitCode, port
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 quote = Chr(34)
@@ -27,6 +27,35 @@ If Not fso.FileExists(electron) Then
   WScript.Quit 1
 End If
 
+' A second click while Janko is open must not rebuild dist/ under the running app: it would swap the files the open
+' window serves and overwrite the build log. If the health route answers, skip the build and start electron.exe
+' anyway, so the single-instance lock brings the open window forward.
+port = shell.ExpandEnvironmentStrings("%JANKO_PORT%")
+If port = "%JANKO_PORT%" Or port = "" Then port = "4317"
+If Not JankoIsRunning(port) Then
+  BuildJanko
+End If
+
+' Not waiting lets this script end while the app runs. A second click is handled by Janko's single-instance lock.
+shell.Run quote & electron & quote & " .", 1, False
+
+Function JankoIsRunning(port)
+  JankoIsRunning = False
+  On Error Resume Next
+  Dim http
+  Set http = CreateObject("MSXML2.ServerXMLHTTP")
+  ' Resolve, connect, send and receive timeouts in milliseconds. A closed port answers at once, so this only
+  ' waits the full time when something is listening and not answering.
+  http.setTimeouts 1500, 1500, 1500, 1500
+  http.open "GET", "http://127.0.0.1:" & port & "/api/health", False
+  http.send
+  If Err.Number = 0 Then
+    If http.status = 200 Then JankoIsRunning = True
+  End If
+  On Error GoTo 0
+End Function
+
+Sub BuildJanko
 ' Window style 0 hides the console and True waits for the build, so the app always starts on fresh code.
 ' cmd /c is needed for the > redirect, and the outer quotes are how cmd keeps the inner ones.
 shell.CurrentDirectory = repo
@@ -37,6 +66,4 @@ If exitCode <> 0 Then
   MsgBox "Janko could not be built. The build output is in " & logFile, vbExclamation, "Janko"
   WScript.Quit 1
 End If
-
-' Not waiting lets this script end while the app runs. A second click is handled by Janko's single-instance lock.
-shell.Run quote & electron & quote & " .", 1, False
+End Sub
