@@ -1,0 +1,5 @@
+{"dir":"in","message":{"type":"user","message":{"role":"user","content":"In one short line: what was the first thing I asked you to reply with in this session?"}}}
+{"dir":"out","message":{"type":"system","subtype":"init","session_id":"4e874a50-6972-4f78-bffb-4788f40fef7d","model":"claude-sonnet-5-5","permissionMode":"bypassPermissions"}}
+{"dir":"out","message":{"type":"assistant","session_id":"4e874a50-6972-4f78-bffb-4788f40fef7d","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"You first asked me to reply with exactly \"PONG\"."}]}}}
+{"dir":"out","message":{"type":"result","subtype":"success","is_error":false,"result":"You first asked me to reply with exactly \"PONG\".","session_id":"4e874a50-6972-4f78-bffb-4788f40fef7d","num_turns":1}}
+{"dir":"exit","code":0}
