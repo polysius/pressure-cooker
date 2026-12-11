@@ -50,7 +50,7 @@ const contentBlock = z.union([
     content: z.union([z.string(), z.array(z.object({ type: z.string(), text: z.string().optional() }))]).optional(),
     is_error: z.boolean().optional(),
   }),
-  // thinking, images and anything newer carry nothing the Home thread shows.
+  // thinking, images and anything newer carry nothing the Thread shows.
   z.object({ type: z.string() }),
 ]);
 
