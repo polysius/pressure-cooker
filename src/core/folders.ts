@@ -20,14 +20,14 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
 
 /** A folder name from a Channel's name or a Thread's first line. Mentions are dropped. See ADR 0008 for the rules. */
 export function folderNameFrom(text: string): string {
-  const name = text
+  const cleaned = text
     .replace(/(?<!\w)@\S+/g, '')
     .toLowerCase()
     .replace(FORBIDDEN_CHARACTERS, '')
     .replace(/\s+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, NAME_LIMIT)
-    .replace(/[. -]+$/, '');
+    .replace(/^-+|-+$/g, '');
+  // Cut on characters, not UTF-16 code units, so an emoji is never split in half.
+  const name = Array.from(cleaned).slice(0, NAME_LIMIT).join('').replace(/[. -]+$/, '');
   if (name === '') return EMPTY_NAME;
   // Windows reserves the name before its first dot, so `con.txt` is as bad as `con`.
   return WINDOWS_RESERVED.test(name.split('.')[0] ?? '') ? `${name}-folder` : name;
@@ -95,14 +95,22 @@ export class FolderStore {
   }
 
   /**
-   * The folder for a Thread whose Agent is starting. A folder the text @-mentions is adopted as it is.
-   * Otherwise a folder is made, named from the text's first line and not clashing with the folders on disk
+   * The folder for a Thread whose Agent is starting. A folder `text` @-mentions is adopted as it is.
+   * Otherwise a folder is made, named from the first line of `nameFrom` and not clashing with the folders on disk
    * or with `takenByThreads`, the folder names other Threads of the Channel already use.
+   *
+   * `text` is the Owner's Message that starts the Agent. `nameFrom` is the Thread's first Message, and differs only
+   * when a reply starts an Agent in a Note: the reply names the folder to adopt, and the Note's root names a new one.
    */
-  folderForNewThread(channel: Pick<Channel, 'folderName'>, text: string, takenByThreads: readonly string[]): string {
+  folderForNewThread(
+    channel: Pick<Channel, 'folderName'>,
+    text: string,
+    takenByThreads: readonly string[],
+    nameFrom: string = text,
+  ): string {
     const onDisk = this.listFolders(channel);
     const adopted = mentionedFolder(text, onDisk);
-    const name = adopted ?? uniqueFolderName(folderNameFrom(firstLineOf(text)), [...onDisk, ...takenByThreads]);
+    const name = adopted ?? uniqueFolderName(folderNameFrom(firstLineOf(nameFrom)), [...onDisk, ...takenByThreads]);
     const folder = path.join(this.channelFolder(channel), name);
     fs.mkdirSync(folder, { recursive: true });
     return folder;

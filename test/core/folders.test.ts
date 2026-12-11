@@ -46,6 +46,12 @@ describe('folderNameFrom', () => {
     expect(folderNameFrom(`${'ab '.repeat(30)}`).length).toBeLessThanOrEqual(40);
   });
 
+  it('cuts on characters, so an emoji at the limit is not split', () => {
+    const name = folderNameFrom(`${'x'.repeat(39)}🍳🍳`);
+    expect(name).toBe(`${'x'.repeat(39)}🍳`);
+    expect(name.isWellFormed()).toBe(true);
+  });
+
   it('adds -folder after the cut, so the name stays reserved however long the rest is', () => {
     expect(folderNameFrom(`con.${'a'.repeat(60)}`)).toBe(`con.${'a'.repeat(36)}-folder`);
   });
@@ -182,6 +188,18 @@ describe('FolderStore', () => {
       expect(folder).toBe(doom);
       expect(names(path.join(root, 'personal'))).toEqual(['Doom']);
       expect(names(doom)).toEqual(['main.c']);
+    });
+
+    it('adopts what a Note\'s start reply mentions, and names a new folder from the Note\'s root', () => {
+      fs.mkdirSync(path.join(root, 'personal', 'doom'), { recursive: true });
+      const reply = '@janko use @doom';
+      const root1 = 'menu ideas';
+
+      expect(store.folderForNewThread(channel, reply, [], root1)).toBe(path.join(root, 'personal', 'doom'));
+
+      const fresh = store.folderForNewThread(channel, '@janko go on', [], root1);
+      expect(path.basename(fresh)).toBe('menu-ideas');
+      expect(names(path.join(root, 'personal'))).toEqual(['doom', 'menu-ideas']);
     });
 
     it('does not adopt a mention of a folder that does not exist, and makes a folder from the line', () => {

@@ -1242,7 +1242,7 @@ export class Board {
       const upsert = this.db.prepare(
         'insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value',
       );
-      for (const key of Object.keys(patch) as (keyof Settings)[]) {
+      for (const key of Object.keys(settings) as (keyof Settings)[]) {
         if (patch[key] !== undefined) upsert.run(key, JSON.stringify(settings[key]));
       }
       this.append({ type: 'settings', settings });
