@@ -2,7 +2,6 @@
 .layout {
   height: 100%;
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
 }
 
@@ -147,7 +146,6 @@
   grid-row: 2;
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(280px, 400px) minmax(0, 1fr);
 }
 
 .channel-pane,
@@ -156,10 +154,6 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-}
-
-.channel-pane {
-  border-right: 1px solid var(--border);
 }
 
 .pane-header {
@@ -313,12 +307,6 @@
   gap: var(--space-3);
 }
 
-.thread-placeholder {
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-}
-
 .label-editor {
   display: flex;
   align-items: center;
@@ -329,4 +317,84 @@
 .label-editor input {
   font-size: 12px;
   padding: 0 var(--space-2);
+}
+
+/* Resizable and collapsible panes. */
+.layout {
+  grid-template-columns: var(--sidebar-width, 232px) minmax(0, 1fr);
+}
+
+.sidebar-rail {
+  align-items: center;
+  padding: var(--space-3) 0;
+}
+
+.sidebar-title,
+.pane-title-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+.sidebar-title {
+  padding-right: var(--space-1);
+}
+
+.thread-rail {
+  grid-column: 2;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  padding: var(--space-3) 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+/* The handle straddles the pane edge so the pane keeps its full width. */
+.resize-handle {
+  width: 8px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.resize-handle:hover,
+.resize-handle:focus-visible,
+.resize-handle:active {
+  background: var(--accent);
+  opacity: 0.5;
+}
+
+.resize-sidebar {
+  grid-column: 1;
+  grid-row: 2;
+  justify-self: end;
+  margin-right: -4px;
+}
+
+.resize-thread {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: start;
+  margin-left: -4px;
+}
+
+.thread-pane {
+  grid-column: 2;
+  grid-row: 1;
+  border-left: 1px solid var(--border);
+}
+
+.channel-pane {
+  grid-column: 1;
+  border-right: 0;
+}
+
+.sidebar {
+  grid-column: 1;
+}
+
+.main {
+  grid-column: 2;
 }

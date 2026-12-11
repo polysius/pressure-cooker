@@ -1,8 +1,20 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import type { ChannelId } from '../core/model';
 import { BoardProvider, useBoard } from './board/BoardProvider';
+import {
+  type PaneLayout,
+  SIDEBAR_DEFAULT,
+  SIDEBAR_MAX,
+  SIDEBAR_MIN,
+  THREAD_DEFAULT,
+  THREAD_MIN,
+  clampThreadWidth,
+  threadMaxWidth,
+} from './board/paneLayout';
+import { usePaneLayout } from './board/usePaneLayout';
 import { ChannelForm } from './components/ChannelForm';
 import { ChannelPane } from './components/ChannelPane';
+import { ResizeHandle } from './components/ResizeHandle';
 import { NewAgentForm, type AgentPrefill } from './components/NewAgentForm';
 import { NewTaskForm } from './components/NewTaskForm';
 import { SettingsForm } from './components/SettingsForm';
@@ -23,24 +35,49 @@ export function App() {
   );
 }
 
+/** The Channel pane takes what is left. The thread pane is a fixed width, or a thin rail when collapsed. */
+function mainColumns(threadOpen: boolean, panes: PaneLayout): string {
+  if (!threadOpen) return 'minmax(0, 1fr)';
+  if (panes.threadCollapsed) return 'minmax(0, 1fr) 36px';
+  return `minmax(0, 1fr) max(${THREAD_MIN}px, min(${panes.threadWidth}px, 70vw))`;
+}
+
 function Layout() {
   const { state } = useBoard();
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const close = () => setDialog(null);
+  const [panes, setPanes] = usePaneLayout();
 
   const channel = state.selectedChannelId ? state.channels[state.selectedChannelId] : undefined;
 
   return (
-    <div className="layout" data-thread-open={state.openThreadId !== null}>
+    <div
+      className="layout"
+      style={{ '--sidebar-width': panes.sidebarCollapsed ? '36px' : `${panes.sidebarWidth}px` } as CSSProperties}
+    >
       {state.connection === 'down' && (
         <p className="banner" role="alert">Connection to Janko lost. Reconnecting. What you see may be out of date.</p>
       )}
       <Sidebar
+        collapsed={panes.sidebarCollapsed}
+        onToggleCollapsed={() => setPanes({ sidebarCollapsed: !panes.sidebarCollapsed })}
         onNewChannel={() => setDialog({ kind: 'channel', editing: null })}
         onNewAgent={() => setDialog({ kind: 'agent', channelId: state.selectedChannelId })}
         onSettings={() => setDialog({ kind: 'settings' })}
       />
-      <main className="main">
+      {!panes.sidebarCollapsed && (
+        <ResizeHandle
+          className="resize-sidebar"
+          label="Resize sidebar"
+          width={panes.sidebarWidth}
+          min={SIDEBAR_MIN}
+          max={SIDEBAR_MAX}
+          defaultWidth={SIDEBAR_DEFAULT}
+          growsRightward
+          onResize={(sidebarWidth) => setPanes({ sidebarWidth })}
+        />
+      )}
+      <main className="main" style={{ gridTemplateColumns: mainColumns(state.openThreadId !== null, panes) }}>
         {!state.ready ? (
           <p className="empty">Connecting to Janko.</p>
         ) : channel ? (
@@ -59,14 +96,32 @@ function Layout() {
             </button>
           </div>
         )}
-        {state.openThreadId ? (
-          <ThreadPane
-            key={state.openThreadId}
-            threadId={state.openThreadId}
-            onStartAgent={(prefill) => setDialog({ kind: 'agent', channelId: prefill.channelId, prefill })}
-          />
-        ) : (
-          state.ready && channel && <p className="empty thread-placeholder">Open a Thread to read it.</p>
+        {state.openThreadId && !panes.threadCollapsed && (
+          <>
+            <ResizeHandle
+              className="resize-thread"
+              label="Resize thread pane"
+              width={panes.threadWidth}
+              min={THREAD_MIN}
+              max={threadMaxWidth(window.innerWidth)}
+              defaultWidth={THREAD_DEFAULT}
+              growsRightward={false}
+              onResize={(threadWidth) => setPanes({ threadWidth: clampThreadWidth(threadWidth, window.innerWidth) })}
+            />
+            <ThreadPane
+              key={state.openThreadId}
+              threadId={state.openThreadId}
+              onCollapse={() => setPanes({ threadCollapsed: true })}
+              onStartAgent={(prefill) => setDialog({ kind: 'agent', channelId: prefill.channelId, prefill })}
+            />
+          </>
+        )}
+        {state.openThreadId && panes.threadCollapsed && (
+          <div className="thread-rail">
+            <button type="button" className="quiet" aria-label="Expand thread pane" onClick={() => setPanes({ threadCollapsed: false })}>
+              «
+            </button>
+          </div>
         )}
       </main>
 
