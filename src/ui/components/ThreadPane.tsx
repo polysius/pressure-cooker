@@ -3,6 +3,7 @@ import type { Thread } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
 import { isTask } from '../board/tasks';
+import { workingIndicatorFor } from '../board/workingIndicator';
 import { Composer } from './Composer';
 import { AgentControls } from './AgentControls';
 import { LabelEditor } from './LabelEditor';
@@ -13,9 +14,10 @@ import { MakeTaskButton, TaskHeader } from './TaskHeader';
 interface ThreadPaneProps {
   threadId: Thread['id'];
   onStartAgent: (prefill: AgentPrefill) => void;
+  onCollapse: () => void;
 }
 
-export function ThreadPane({ threadId, onStartAgent }: ThreadPaneProps) {
+export function ThreadPane({ threadId, onStartAgent, onCollapse }: ThreadPaneProps) {
   const { state, dispatch } = useBoard();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -69,9 +71,12 @@ export function ThreadPane({ threadId, onStartAgent }: ThreadPaneProps) {
       <header className="pane-header">
         <div className="pane-title">
           <h2>{thread.title}</h2>
-          <button type="button" className="quiet" onClick={() => dispatch({ type: 'open-thread', threadId: null })}>
-            Close
-          </button>
+          <div className="pane-title-actions">
+            <button type="button" className="quiet pane-toggle" aria-label="Collapse thread pane" title="Collapse thread pane" onClick={onCollapse}>»</button>
+            <button type="button" className="quiet" onClick={() => dispatch({ type: 'open-thread', threadId: null })}>
+              Close
+            </button>
+          </div>
         </div>
         {agent && (
           <AgentControls
@@ -86,7 +91,7 @@ export function ThreadPane({ threadId, onStartAgent }: ThreadPaneProps) {
         <LabelEditor thread={thread} />
       </header>
 
-      <MessageList messages={entry.items} resetKey={thread.id} />
+      <MessageList messages={entry.items} resetKey={thread.id} workingText={workingIndicatorFor(thread, state.agents)} />
 
       <Composer key={thread.id} placeholder={placeholder} onSend={reply} />
     </section>

@@ -1,12 +1,22 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { Message } from '../../core/model';
 import { MessageView } from './MessageView';
+import { WorkingIndicator } from './WorkingIndicator';
 
 /** How far from the bottom still counts as "at the bottom", in pixels. */
 const BOTTOM_SLACK = 24;
 
 /** Shows Messages and follows new ones, unless the Owner has scrolled up to read. */
-export function MessageList({ messages, resetKey }: { messages: Message[]; resetKey: string }) {
+export function MessageList({
+  messages,
+  resetKey,
+  workingText,
+}: {
+  messages: Message[];
+  resetKey: string;
+  /** The working indicator's text, or null when the Thread's Agent is not Working. */
+  workingText: string | null;
+}) {
   const scroller = useRef<HTMLDivElement>(null);
   const followingBottom = useRef(true);
 
@@ -18,7 +28,7 @@ export function MessageList({ messages, resetKey }: { messages: Message[]; reset
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element && followingBottom.current) element.scrollTop = element.scrollHeight;
-  }, [messages, resetKey]);
+  }, [messages, resetKey, workingText === null]);
 
   const onScroll = () => {
     const element = scroller.current;
@@ -31,6 +41,7 @@ export function MessageList({ messages, resetKey }: { messages: Message[]; reset
       {messages.map((message) => (
         <MessageView key={message.id} message={message} />
       ))}
+      {workingText !== null && <WorkingIndicator text={workingText} />}
     </div>
   );
 }

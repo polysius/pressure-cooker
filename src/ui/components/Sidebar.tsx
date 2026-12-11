@@ -5,19 +5,32 @@ import { ConnectionIndicator } from './ConnectionIndicator';
 import { StatusDot } from './StatusDot';
 
 interface SidebarProps {
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
   onNewChannel: () => void;
   onNewAgent: () => void;
   onSettings: () => void;
 }
 
-export function Sidebar({ onNewChannel, onNewAgent, onSettings }: SidebarProps) {
+export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onNewAgent, onSettings }: SidebarProps) {
   const { state, dispatch } = useBoard();
   const agents = sortedAgents(state);
   const homeOpen = (agentHome: string) => state.openThreadId === agentHome;
 
+  if (collapsed) {
+    return (
+      <nav className="sidebar sidebar-rail" aria-label="Channels and Agents">
+        <button type="button" className="quiet pane-toggle" aria-label="Expand sidebar" title="Expand sidebar" onClick={onToggleCollapsed}>»</button>
+      </nav>
+    );
+  }
+
   return (
     <nav className="sidebar" aria-label="Channels and Agents">
-      <h1 className="app-name">Janko</h1>
+      <header className="sidebar-title">
+        <h1 className="app-name">Janko</h1>
+        <button type="button" className="quiet pane-toggle" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={onToggleCollapsed}>«</button>
+      </header>
 
       <section>
         <header className="sidebar-heading">

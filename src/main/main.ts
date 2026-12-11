@@ -11,18 +11,34 @@ import { watchBoard } from './notifier';
 const dataDirOverride = process.env.JANKO_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
+// One Janko at a time: a second launch (such as the desktop shortcut) brings the first forward instead of
+// failing on the port. This comes after userData is set, so a scratch instance has its own lock.
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.quit();
+
 const DEFAULT_PORT = 4317;
 
 let mainWindow: BrowserWindow | null = null;
 
 function createWindow(url: string): void {
-  mainWindow = new BrowserWindow({ width: 1280, height: 820, title: 'Janko' });
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    title: 'Janko',
+    // __dirname is dist/, so the icon sits one folder up. scripts/make-icon.mjs draws it.
+    icon: path.join(__dirname, '..', 'build', 'icon.ico'),
+  });
+  // Quitting takes up to 5 s while the Agents stop. A destroyed window must not be touched in that time, by a
+  // second launch, a notification click or a toast check, so the reference goes as soon as the window does.
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
   void mainWindow.loadURL(url);
 }
 
 /** Shows a Windows notification unless the Owner is already looking at Janko, as Slack does. */
 function showNotification(notification: Notification): void {
-  if (mainWindow?.isFocused()) return;
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return;
   const toast = new ToastNotification({ title: notification.title, body: notification.body });
   toast.on('click', () => openThread(notification.threadId));
   toast.show();
@@ -31,11 +47,24 @@ function showNotification(notification: Notification): void {
 
 /** Brings the window forward and points its URL hash at the Thread, which the UI follows. */
 function openThread(threadId: string): void {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-  void mainWindow.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`);
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  window.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`).catch(() => {
+    // The window closed in between, so there is nothing left to open.
+  });
+}
+
+/** The Browse buttons reach this through POST /api/dialogs/folder, so the UI needs no preload or IPC (ADR 0003). */
+async function pickFolder(options: { title?: string; defaultPath?: string }): Promise<string | null> {
+  const parent = mainWindow ?? undefined;
+  // A dialog behind another window looks like a hang, so bring Janko forward first.
+  parent?.focus();
+  const dialogOptions = { ...options, properties: ['openDirectory' as const, 'createDirectory' as const] };
+  const result = parent ? await dialog.showOpenDialog(parent, dialogOptions) : await dialog.showOpenDialog(dialogOptions);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
 async function start(): Promise<RunningServer> {
@@ -53,7 +82,7 @@ async function start(): Promise<RunningServer> {
 
   // JANKO_PORT=0 lets the smoke test pick a free port without clashing with a running Janko.
   const port = process.env.JANKO_PORT === undefined ? DEFAULT_PORT : Number(process.env.JANKO_PORT);
-  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine });
+  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine, pickFolder });
   engine.start(server.url);
   // After the engine's own start-up changes, so only what happens from here on is announced.
   const stopWatching = watchBoard(board, showNotification);
@@ -87,12 +116,23 @@ function reportStartupFailure(error: unknown): void {
   app.exit(1);
 }
 
-app.whenReady().then(async () => {
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+async function startApp(): Promise<void> {
+  await app.whenReady();
   // Windows shows notifications only for an app with an identity.
   app.setAppUserModelId('Janko');
   const server = await start();
   createWindow(server.url);
   console.log(JSON.stringify({ event: 'janko.ready', url: server.url, dataDir: app.getPath('userData') }));
-}).catch(reportStartupFailure);
+}
+
+// A second instance has already asked to quit. It must not open the Board or take the port.
+if (hasInstanceLock) startApp().catch(reportStartupFailure);
 
 app.on('window-all-closed', () => app.quit());

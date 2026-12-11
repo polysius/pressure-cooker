@@ -119,3 +119,5 @@ export const eventsQuery = z.object({
 });
 
 export const eventsWsQuery = z.object({ since: eventsQuery.shape.since });
+
+export const pickFolderBody = z.object({ title: nonEmpty.optional(), defaultPath: nonEmpty.optional() }).strict();

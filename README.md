@@ -12,7 +12,7 @@ The design lives in [docs/v1-design.md](docs/v1-design.md), the vocabulary in [G
 
 ## Run Janko
 
-1. Install the Dependencies.
+1. Install the dependencies.
 
 	```powershell
 	npm install
@@ -24,21 +24,25 @@ The design lives in [docs/v1-design.md](docs/v1-design.md), the vocabulary in [G
 	npm start
 	```
 
+To open Janko from your desktop instead, run `npm run shortcut` once. It puts a Janko shortcut on your desktop that builds the latest code and opens the app without a terminal window. If Janko is already open, the shortcut brings its window forward.
+
 The first launch creates three Channels: `#general`, `#grill-me` with the Starter `/grill-with-docs`, and `#build` with the Starter `/pstack:poteto-mode`. Rename or edit them as you like.
 
 ## Start an agent
 
 1. Select a Channel and click **New Agent**.
-2. Check the name, the Project folder, the model and the effort. The Channel's Starter is already in front of the brief.
+2. Check the name, the Project folder, the model and the effort. Click **Browse** to pick the Project folder in the Windows folder picker. The Channel's Starter is already in front of the brief.
 3. Write the brief and click **Start Agent**.
 
-The Agent's Home thread opens. Its replies appear there as Messages, and each tool call appears as one collapsed line. Reply in the Home thread to talk to the Agent. A Message you send while the Agent is Working reaches it after its current step.
+The Agent's Home thread opens. Its replies appear there as Messages, and each tool call appears as one collapsed line. Reply in the Home thread to talk to the Agent. Press Enter to send and Shift+Enter for a new line. A Message you send while the Agent is Working reaches it after its current step, and a Working indicator under the last Message shows that it is busy.
 
 - **Stop** interrupts the current step. The Agent becomes Idle.
 - **End** stops the Agent's process and releases its Claims. A reply in its Home thread wakes it again.
 - **Hand off** appears when an Agent is Idle or Ended. It opens the new-Agent form for another Channel with the same Project folder and a list of the files the Agent wrote.
 
 An Idle Agent's process stops after 30 minutes. The next Message resumes the same Claude Code session.
+
+Drag the edge of the sidebar or the Thread pane to resize it, or use its collapse button to hide it. Janko remembers the layout the next time it opens.
 
 ## Choose models
 

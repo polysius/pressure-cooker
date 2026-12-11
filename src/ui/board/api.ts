@@ -94,6 +94,12 @@ export interface TaskInput {
 /** The Task actions the Owner can take. Claiming, failing, blocking and releasing belong to Agents. */
 export type OwnerTaskAction = 'unblock' | 'complete' | 'cancel' | 'reopen';
 
+/** What the folder picker starts from. `defaultPath` is left out when the field is empty. */
+export interface FolderPickerInput {
+  title?: string;
+  defaultPath?: string;
+}
+
 export const api = {
   getState: () => request<Snapshot>('GET', '/api/state'),
   getThread: (id: ThreadId) => request<ThreadWithMessages>('GET', `/api/threads/${id}`),
@@ -116,6 +122,9 @@ export const api = {
   setAssignee: (taskId: ThreadId, assignee: AgentId | null) => request<Thread>('PATCH', `/api/tasks/${taskId}`, { assignee }),
   setAgentChoice: (id: AgentId, choice: { model: string | null; effort: Effort | null }) =>
     request<Agent>('PATCH', `/api/agents/${id}`, choice),
+  /** Opens the Windows folder picker. Null means the Owner closed it without choosing. */
+  pickFolder: async (input: FolderPickerInput) =>
+    (await request<{ path: string | null }>('POST', '/api/dialogs/folder', input)).path,
   updateSettings: (patch: Partial<Settings>) => request<Settings>('PATCH', '/api/settings', patch),
 };
 

@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent } from 'react';
 import { describeError } from '../board/api';
+import { sendsMessage } from '../board/sendKey';
 
 interface ComposerProps {
   placeholder: string;
@@ -29,7 +30,7 @@ export function Composer({ placeholder, onSend }: ComposerProps) {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    if (sendsMessage({ ...event, isComposing: event.nativeEvent.isComposing })) {
       event.preventDefault();
       void send();
     }
@@ -47,7 +48,7 @@ export function Composer({ placeholder, onSend }: ComposerProps) {
       />
       {error && <p className="error" role="alert">{error}</p>}
       <div className="composer-bar">
-        <span className="hint">Ctrl+Enter to send</span>
+        <span className="hint">Enter to send · Shift+Enter for a new line</span>
         <button type="button" className="primary" disabled={!canSend} onClick={() => void send()}>
           {sending ? 'Sending' : 'Send'}
         </button>
