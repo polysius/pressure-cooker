@@ -26,8 +26,8 @@ const actors = {
   holder: { kind: 'agent', agentId: ada },
   other: { kind: 'agent', agentId: bob },
   guest: { kind: 'guest', guestId: 'gu_x' as never },
-  jankoForEnded: { kind: 'janko' },
-  jankoForLive: { kind: 'janko' },
+  appForEnded: { kind: 'app' },
+  appForLive: { kind: 'app' },
 } satisfies Record<string, Author>;
 type ActorName = keyof typeof actors;
 
@@ -93,8 +93,8 @@ const grids: Record<TaskCommand['action'], Partial<Record<ActorName, Row>>> = {
     guest: 'FFFFFFF',
     holder: 'CCooCCC',
     other: 'CCFFCCC',
-    jankoForEnded: 'CCooCCC',
-    jankoForLive: 'CCFFCCC',
+    appForEnded: 'CCooCCC',
+    appForLive: 'CCFFCCC',
   },
   cancel: {
     owner: 'ooooCoC',
@@ -147,7 +147,7 @@ describe('the Task transition table', () => {
           const expected = row[index];
           // For claim, "holder" stands for any free Agent. ada is the one that ends up holding.
           const decision = decide(commandOf(action), statusOf[state], actors[actorName], facts({
-            isEnded: (id) => actorName === 'jankoForEnded' && id === ada,
+            isEnded: (id) => actorName === 'appForEnded' && id === ada,
           }));
           const where = `${action} on ${state} by ${actorName}`;
           if (expected === 'o') {
@@ -188,11 +188,11 @@ describe('the Task transition table', () => {
 });
 
 describe('the note Pressure Cooker posts', () => {
-  const who = { who: 'build-2', byJanko: false, holder: 'build-2', assignee: null };
+  const who = { who: 'build-2', byApp: false, holder: 'build-2', assignee: null };
   it('says who did what', () => {
     expect(noteFor({ action: 'claim' }, who)).toBe('build-2 claimed this Task.');
     expect(noteFor({ action: 'block', reason: 'need the API key' }, who)).toBe('Blocked by build-2: need the API key');
     expect(noteFor({ action: 'fail', reason: null }, who)).toBe('build-2 failed this Task.');
-    expect(noteFor({ action: 'release' }, { ...who, who: 'Pressure Cooker', byJanko: true })).toBe('build-2 was Ended, so this Task was released.');
+    expect(noteFor({ action: 'release' }, { ...who, who: 'Pressure Cooker', byApp: true })).toBe('build-2 was Ended, so this Task was released.');
   });
 });

@@ -4,9 +4,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Board, BoardError, openBoard } from '../../src/core/board';
-import { defaultSettings, type AgentId, type ChannelId, type LoggedEvent } from '../../src/core/model';
+import { defaultSettings, type ChannelId, type LoggedEvent, type ThreadId } from '../../src/core/model';
 import { schemaSql } from '../../src/core/schema';
-import { newBoardWithChannel, owner } from './helpers';
+import { agentAuthor, newAgent, newBoard, newBoardWithChannel, owner, testRootFolder } from './helpers';
 
 describe('event log', () => {
   it('appends one event per change, in order, with increasing seq', () => {
@@ -77,13 +77,14 @@ describe('channels', () => {
     expect(board.updateChannel(other.id, { name: 'general' }).name).toBe('general');
   });
 
-  it('updates name, project folder and starter, and keeps untouched fields', () => {
+  it('chooses a folder name when the Channel is made, and renaming leaves it alone', () => {
     const { board, channel } = newBoardWithChannel();
-    const starter = { command: '/pstack:poteto-mode', model: null, effort: null };
-    const updated = board.updateChannel(channel.id, { projectFolder: 'C:\\code', starter });
-    expect(updated).toMatchObject({ name: 'build', projectFolder: 'C:\\code', starter });
-    expect(board.updateChannel(channel.id, { starter: null }).starter).toBeNull();
-    expect(board.listChannels()).toHaveLength(1);
+    expect(channel.folderName).toBe('build');
+    const renamed = board.updateChannel(channel.id, { name: 'Release Work' });
+    expect(renamed).toMatchObject({ name: 'Release Work', folderName: 'build' });
+    // The old name's folder is still taken, and the new name's is free.
+    expect(board.createChannel({ name: 'Build' }).folderName).toBe('build-2');
+    expect(board.createChannel({ name: 'Release Work' }).folderName).toBe('release-work');
   });
 
   it('refuses to update an unknown channel', () => {
@@ -93,11 +94,11 @@ describe('channels', () => {
 });
 
 describe('threads', () => {
-  it('creates a plain thread with its root text message', () => {
+  it('creates a Note with its root text message', () => {
     const { board, channel } = newBoardWithChannel();
     const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'First **idea**', labels: { kind: 'idea' } });
 
-    expect(thread).toMatchObject({ kind: 'plain', channelId: channel.id, labels: { kind: 'idea' }, createdBy: owner });
+    expect(thread).toMatchObject({ kind: 'note', channelId: channel.id, labels: { kind: 'idea' }, createdBy: owner });
     expect(board.listMessages(thread.id)).toMatchObject([{ author: owner, body: { kind: 'text', markdown: 'First **idea**' } }]);
   });
 
@@ -164,9 +165,9 @@ describe('labels', () => {
 describe('tool calls', () => {
   it('fills in a tool message output later and emits the updated message', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    const agent = newAgent(board, channel.id, 'Ada');
     const call = board.postMessage({
-      threadId: agent.homeThreadId,
+      threadId: agent.threadId,
       author: { kind: 'agent', agentId: agent.id },
       body: { kind: 'tool', toolUseId: 'toolu_1', name: 'Read', input: { path: 'a.ts' }, output: null, isError: false },
     });
@@ -180,16 +181,16 @@ describe('tool calls', () => {
 
   it('lists the tool calls that have no output yet', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    const agent = newAgent(board, channel.id, 'Ada');
     const post = (toolUseId: string, output: string | null) =>
       board.postMessage({
-        threadId: agent.homeThreadId,
+        threadId: agent.threadId,
         author: { kind: 'agent', agentId: agent.id },
         body: { kind: 'tool', toolUseId, name: 'Read', input: {}, output, isError: false },
       });
     const open = post('toolu_open', null);
     post('toolu_done', 'text');
-    board.postMessage({ threadId: agent.homeThreadId, author: owner, body: { kind: 'text', markdown: 'a text Message' } });
+    board.postMessage({ threadId: agent.threadId, author: owner, body: { kind: 'text', markdown: 'a text Message' } });
 
     expect(board.listOpenToolCalls().map((m) => m.id)).toEqual([open.id]);
     board.updateToolCall({ messageId: open.id, output: 'late', isError: false });
@@ -204,31 +205,133 @@ describe('tool calls', () => {
   });
 });
 
-describe('agents', () => {
-  it('creates an idle Agent with a Home thread titled with its name', () => {
-    const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: 'opus', effort: null });
+describe('Agent Threads', () => {
+  const start = (board: Board, channelId: ChannelId, markdown = '@janko hello') =>
+    board.createAgentThread({ channelId, markdown, folder: 'C:\\root\\build\\hello', model: 'opus', effort: 'high' });
 
-    expect(agent).toMatchObject({ name: 'Ada', status: 'idle', model: 'opus', effort: null, sessionId: null, handedOffFrom: null, startedOnTask: null });
-    expect(board.getThread(agent.homeThreadId)).toMatchObject({ kind: 'home', agentId: agent.id, title: 'Ada', channelId: channel.id });
-    expect(board.listAgents()).toEqual([agent]);
+  it('makes the Thread, its Agent and the Owner\'s start Message in one step', () => {
+    const { board, channel } = newBoardWithChannel();
+    const { thread, agent, message } = start(board, channel.id);
+
+    expect(thread).toMatchObject({ kind: 'agent', agentId: agent.id, folder: 'C:\\root\\build\\hello', title: '@janko hello', createdBy: owner });
+    expect(agent).toMatchObject({ name: 'janko', status: 'idle', threadId: thread.id, startMessageId: message.id, model: 'opus', effort: 'high', startedOnTask: null });
+    expect(board.listMessages(thread.id)).toMatchObject([{ id: message.id, author: owner, body: { kind: 'text', markdown: '@janko hello' } }]);
+    expect(board.pendingDeliveries(agent.id).map((p) => p.message.id)).toEqual([message.id]);
+    expect(board.eventsSince(0).map((e) => e.event.type)).toEqual(['channel', 'thread', 'agent', 'message']);
   });
 
+  it('makes nothing when the Channel does not exist', () => {
+    const board = newBoard();
+    expect(() => start(board, 'ch_nope' as ChannelId)).toThrow(BoardError);
+    expect(board.listThreads()).toEqual([]);
+    expect(board.listAgents()).toEqual([]);
+  });
+
+  it('turns a Note into an Agent Thread, with the reply as the start Message after the earlier Messages', () => {
+    const { board, channel } = newBoardWithChannel();
+    const note = board.createThread({ channelId: channel.id, author: owner, markdown: 'an idea' });
+    const guest = board.registerGuest('g');
+    board.postMessage({ threadId: note.id, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'a thought' } });
+    const before = board.eventsSince(0).length;
+
+    const { thread, agent, message } = board.startAgentInNote({
+      threadId: note.id, markdown: '@janko take it', folder: 'C:\\root\\build\\idea', model: null, effort: null,
+    });
+
+    expect(thread).toMatchObject({ id: note.id, kind: 'agent', agentId: agent.id, folder: 'C:\\root\\build\\idea', title: 'an idea' });
+    expect(agent).toMatchObject({ threadId: note.id, channelId: channel.id, startMessageId: message.id, model: null, effort: null });
+    expect(board.listMessages(note.id).map((m) => m.id).at(-1)).toBe(message.id);
+    expect(board.listMessages(note.id)).toHaveLength(3);
+    // The earlier Messages were never delivered. Only the start Message was.
+    expect(board.listDeliveries(agent.id).map((d) => d.messageId)).toEqual([message.id]);
+    expect(thread.lastActivityAt).toBe(message.createdAt);
+    expect(board.eventsSince(before).map((e) => e.event.type)).toEqual(['agent', 'message', 'thread']);
+  });
+
+  it('refuses to start an Agent in a Thread that is not a Note, and changes nothing', () => {
+    const { board, channel } = newBoardWithChannel();
+    const { thread } = start(board, channel.id);
+    const seq = board.latestSeq();
+    const again = () => board.startAgentInNote({ threadId: thread.id, markdown: '@janko', folder: 'C:\\x', model: null, effort: null });
+    expect(again).toThrow(expect.objectContaining({ code: 'conflict' }));
+    expect(board.latestSeq()).toBe(seq);
+    expect(board.listAgents()).toHaveLength(1);
+  });
+
+  describe('a Fresh session', () => {
+    it('Ends the current Agent, makes a new one on the same model, effort and folder, and posts a Notice', () => {
+      const { board, channel } = newBoardWithChannel();
+      const { thread, agent: first } = start(board, channel.id);
+      board.setAgentSession(first.id, 'sess-1');
+
+      const { thread: after, agent: second } = board.startFreshSession(thread.id);
+
+      expect(board.getAgent(first.id)).toMatchObject({ status: 'ended', sessionId: 'sess-1' });
+      expect(second).toMatchObject({ name: 'janko', status: 'idle', threadId: thread.id, model: 'opus', effort: 'high', sessionId: null, startMessageId: null });
+      expect(after).toMatchObject({ kind: 'agent', agentId: second.id, folder: thread.folder });
+      expect(board.getThread(thread.id)).toEqual(after);
+      const last = board.listMessages(thread.id).at(-1);
+      expect(last).toMatchObject({ author: { kind: 'app' }, body: { kind: 'notice', text: 'Started a fresh session.' } });
+      expect(after.lastActivityAt).toBe(last?.createdAt);
+      expect(board.listMessages(thread.id)).toHaveLength(2);
+    });
+
+    it('accepts a current Agent that is Ended already, as the route Ends it through the engine first', () => {
+      const { board, channel } = newBoardWithChannel();
+      const { thread, agent: first } = start(board, channel.id);
+      board.endAgent(first.id);
+      const { agent: second } = board.startFreshSession(thread.id);
+      expect(board.getAgent(first.id)?.status).toBe('ended');
+      expect(second.status).toBe('idle');
+    });
+
+    it('sends the next Owner reply to the new Agent and nothing to the old one', () => {
+      const { board, channel } = newBoardWithChannel();
+      const { thread, agent: first } = start(board, channel.id);
+      const { agent: second } = board.startFreshSession(thread.id);
+      const reply = board.postMessage({ threadId: thread.id, author: owner, body: { kind: 'text', markdown: 'go on' } });
+
+      expect(board.listDeliveries(second.id)).toEqual([{ agentId: second.id, messageId: reply.id, state: 'pending' }]);
+      expect(board.listDeliveries(first.id).map((d) => d.messageId)).not.toContain(reply.id);
+    });
+
+    it('releases the Claims of the Agent it Ends', () => {
+      const { board, channel } = newBoardWithChannel();
+      const { thread, agent } = start(board, channel.id);
+      const task = board.createTask({ channelId: channel.id, author: owner, title: 'T', markdown: 'do it' });
+      board.claimTask(task.id, agentAuthor(agent.id));
+
+      board.startFreshSession(thread.id);
+
+      expect(board.getThread(task.id)).toMatchObject({ task: { status: { state: 'ready' } } });
+    });
+
+    it('refuses a Note and an unknown Thread', () => {
+      const { board, channel } = newBoardWithChannel();
+      const note = board.createThread({ channelId: channel.id, author: owner, markdown: 'x' });
+      expect(() => board.startFreshSession(note.id)).toThrow(expect.objectContaining({ code: 'conflict' }));
+      expect(() => board.startFreshSession('th_nope' as ThreadId)).toThrow(expect.objectContaining({ code: 'not-found' }));
+    });
+  });
+});
+
+describe('agents', () => {
   it('records the status, session and model changes with agent events', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    const agent = newAgent(board, channel.id, 'Ada');
+    const before = board.eventsSince(0).filter((e) => e.event.type === 'agent').length;
     board.setAgentStatus(agent.id, 'working');
     board.setAgentSession(agent.id, 'sess-1');
     const final = board.setAgentChoice(agent.id, { model: 'sonnet' });
 
     expect(final).toMatchObject({ status: 'working', sessionId: 'sess-1', model: 'sonnet', effort: null });
     expect(board.getAgent(agent.id)).toEqual(final);
-    expect(board.eventsSince(0).filter((e) => e.event.type === 'agent')).toHaveLength(4);
+    expect(board.eventsSince(0).filter((e) => e.event.type === 'agent')).toHaveLength(before + 3);
   });
 
   it('announces the count of background tasks only when it changes', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    const agent = newAgent(board, channel.id, 'Ada');
     expect(agent.backgroundTasks).toBe(0);
     const before = board.eventsSince(0).length;
 
@@ -239,55 +342,35 @@ describe('agents', () => {
     expect(board.eventsSince(0)).toHaveLength(before + 1);
     expect(board.getAgent(agent.id)?.backgroundTasks).toBe(2);
   });
-
-  it('notes a hand-off in the new Agent\'s Home thread', () => {
-    const { board, channel } = newBoardWithChannel();
-    const first = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
-    const second = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null, handedOffFrom: first.id });
-    expect(second.handedOffFrom).toBe(first.id);
-    expect(board.listMessages(second.homeThreadId)).toMatchObject([{ body: { kind: 'note', text: 'Handed off from Ada in #build.' } }]);
-  });
-
-  it('refuses a hand-off from an Agent that does not exist, and creates nothing', () => {
-    const { board, channel } = newBoardWithChannel();
-    const hand = () =>
-      board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null, handedOffFrom: 'ag_nope' as AgentId });
-    expect(hand).toThrow(BoardError);
-    expect(board.listAgents()).toEqual([]);
-  });
 });
 
 describe('default Channels', () => {
-  it('creates #general, #grill-me and #build with their Starters', () => {
-    const board = openBoard(':memory:');
+  it('creates #general only', () => {
+    const board = newBoard();
     const created = board.seedDefaultChannels();
-    expect(created.map((c) => [c.name, c.starter])).toEqual([
-      ['general', null],
-      ['grill-me', { command: '/grill-with-docs', model: null, effort: null }],
-      ['build', { command: '/pstack:poteto-mode', model: null, effort: null }],
-    ]);
+    expect(created.map((c) => [c.name, c.folderName])).toEqual([['general', 'general']]);
     expect(board.listChannels()).toEqual(created);
   });
 
-  it('seeds once per Board, so a renamed or deleted-by-rename Channel never comes back', () => {
-    const board = openBoard(':memory:');
+  it('seeds once per Board, so a renamed Channel never comes back', () => {
+    const board = newBoard();
     const [general] = board.seedDefaultChannels();
     board.updateChannel(general!.id, { name: 'lobby' });
 
     expect(board.seedDefaultChannels()).toEqual([]);
-    expect(board.listChannels().map((c) => c.name)).toEqual(['lobby', 'grill-me', 'build']);
+    expect(board.listChannels().map((c) => c.name)).toEqual(['lobby']);
   });
 
   it('remembers the flag across a reopen, and skips a name that is already taken', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-seed-')), 'board.sqlite');
-    const first = openBoard(file);
-    first.createChannel({ name: 'build', projectFolder: 'C:\\mine' });
-    expect(first.seedDefaultChannels().map((c) => c.name)).toEqual(['general', 'grill-me']);
+    const first = openBoard(file, { defaultRootFolder: testRootFolder });
+    first.createChannel({ name: 'general' });
+    expect(first.seedDefaultChannels()).toEqual([]);
     first.close();
 
-    const second = openBoard(file);
+    const second = openBoard(file, { defaultRootFolder: testRootFolder });
     expect(second.seedDefaultChannels()).toEqual([]);
-    expect(second.listChannels().find((c) => c.name === 'build')?.projectFolder).toBe('C:\\mine');
+    expect(second.listChannels().map((c) => c.name)).toEqual(['general']);
     second.close();
   });
 });
@@ -307,17 +390,54 @@ describe('guests', () => {
 describe('settings', () => {
   it('starts from the defaults and merges updates', () => {
     const { board } = newBoardWithChannel();
-    expect(board.getSettings()).toEqual(defaultSettings);
+    const stored = { ...defaultSettings, rootFolder: testRootFolder };
+    expect(board.getSettings()).toEqual(stored);
     expect(defaultSettings.loopLimit).toBe(20);
 
     const updated = board.updateSettings({ loopLimit: 5 });
-    expect(updated).toEqual({ ...defaultSettings, loopLimit: 5 });
+    expect(updated).toEqual({ ...stored, loopLimit: 5 });
     expect(board.getSettings()).toEqual(updated);
     expect(board.eventsSince(0).at(-1)?.event).toEqual({ type: 'settings', settings: updated });
   });
+
+  it('fills in the root folder from the Board\'s default until the Owner chooses one', () => {
+    const { board } = newBoardWithChannel();
+    expect(board.getSettings().rootFolder).toBe(testRootFolder);
+    board.updateSettings({ loopLimit: 5 });
+    // An unrelated change must not freeze the default as the Owner's choice.
+    expect(board.updateSettings({}).rootFolder).toBe(testRootFolder);
+
+    const chosen = path.resolve(os.tmpdir(), 'chosen-root');
+    expect(board.updateSettings({ rootFolder: chosen }).rootFolder).toBe(chosen);
+    expect(board.getSettings().rootFolder).toBe(chosen);
+  });
+
+  it('keeps the chosen root folder across a reopen, whatever default the next open is given', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-root-setting-'));
+    try {
+      const file = path.join(folder, 'board.sqlite');
+      const chosen = path.join(folder, 'mine');
+      const first = openBoard(file, { defaultRootFolder: testRootFolder });
+      first.updateSettings({ rootFolder: chosen });
+      first.close();
+      const second = openBoard(file, { defaultRootFolder: path.join(folder, 'other') });
+      expect(second.getSettings().rootFolder).toBe(chosen);
+      second.close();
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a root folder that is empty or not an absolute path', () => {
+    const { board } = newBoardWithChannel();
+    for (const rootFolder of ['', '   ', 'relative\\folder', './here']) {
+      expect(() => board.updateSettings({ rootFolder }), rootFolder).toThrow();
+    }
+    expect(board.getSettings().rootFolder).toBe(testRootFolder);
+  });
 });
 
-describe('model settings and Agent rows from before effort existed', () => {
+describe('model settings', () => {
   it('defaults to opus at xhigh for Agents and sonnet at medium for coding subagents', () => {
     const { board } = newBoardWithChannel();
     expect(board.getSettings()).toMatchObject({
@@ -332,79 +452,23 @@ describe('model settings and Agent rows from before effort existed', () => {
     const db = new DatabaseSync(':memory:');
     db.exec(schemaSql);
     db.prepare("insert into settings (key, value) values ('loopLimit', '7')").run();
-    expect(new Board(db).getSettings()).toEqual({ ...defaultSettings, loopLimit: 7 });
-  });
-
-  it('adds the effort column to an older database and reads its Agents with a null effort', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-old-board-'));
-    const file = path.join(dir, 'board.db');
-    try {
-      const old = new DatabaseSync(file);
-      // The agents table as it was before effort, with one Agent and a Starter that has no effort.
-      old.exec(schemaSql.replace('  effort text,\n', ''));
-      old.exec(`insert into channels (id, name, starter, created_at) values ('ch_1', 'build', '{"command":"/x","model":"opus"}', 'then');
-        insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, agent_id)
-          values ('th_1', 'ch_1', 'ada', '{}', '{"kind":"owner"}', 'then', 'then', 'home', 'ag_1');
-        insert into agents (id, name, channel_id, home_thread_id, project_folder, model, status, created_at)
-          values ('ag_1', 'ada', 'ch_1', 'th_1', 'C:\\code', 'sonnet', 'idle', 'then');`);
-      old.close();
-
-      const board = openBoard(file);
-      expect(board.getAgent('ag_1' as AgentId)).toMatchObject({ model: 'sonnet', effort: null });
-      expect(board.getChannel('ch_1' as ChannelId)?.starter).toEqual({ command: '/x', model: 'opus', effort: null });
-      board.close();
-      openBoard(file).close(); // opening again leaves the column alone
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    expect(new Board(db, testRootFolder).getSettings()).toEqual({ ...defaultSettings, rootFolder: testRootFolder, loopLimit: 7 });
   });
 });
 
-describe('Deliveries in a database from before the dropped state', () => {
-  it('keeps its Deliveries and can drop them', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-old-deliveries-'));
-    const file = path.join(dir, 'board.db');
-    try {
-      const old = new DatabaseSync(file);
-      old.exec(schemaSql.replace("'sent', 'dropped'", "'sent'"));
-      old.exec(`insert into channels (id, name, created_at) values ('ch_1', 'build', 'then');
-        insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, agent_id)
-          values ('th_1', 'ch_1', 'ada', '{}', '{"kind":"owner"}', 'then', 'then', 'home', 'ag_1');
-        insert into agents (id, name, channel_id, home_thread_id, project_folder, model, status, created_at)
-          values ('ag_1', 'ada', 'ch_1', 'th_1', 'C:\\code', 'sonnet', 'idle', 'then');
-        insert into messages (id, thread_id, author, body, created_at)
-          values ('m_1', 'th_1', '{"kind":"owner"}', '{"kind":"text","markdown":"hi"}', 'then');
-        insert into deliveries (agent_id, message_id, state) values ('ag_1', 'm_1', 'pending');`);
-      old.close();
-
-      const board = openBoard(file);
-      const agentId = 'ag_1' as AgentId;
-      expect(board.listDeliveries(agentId).map((d) => d.state)).toEqual(['pending']);
-      expect(board.dropDeliveries(agentId, board.pendingDeliveries(agentId).map((p) => p.message.id))).toBe(1);
-      expect(board.listDeliveries(agentId).map((d) => d.state)).toEqual(['dropped']);
-      board.close();
-
-      const again = openBoard(file); // opening again leaves the table alone
-      expect(again.listDeliveries(agentId).map((d) => d.state)).toEqual(['dropped']);
-      again.close();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
 
 describe('snapshot', () => {
   it('returns everything plus the latest event seq', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    const agent = newAgent(board, channel.id, 'Ada');
     const guest = board.registerGuest('g');
     const snapshot = board.snapshot();
 
     expect(snapshot.channels).toEqual([channel]);
     expect(snapshot.agents).toEqual([agent]);
     expect(snapshot.guests).toEqual([guest]);
-    expect(snapshot.threads.map((t) => t.id)).toEqual([agent.homeThreadId]);
-    expect(snapshot.settings).toEqual(defaultSettings);
+    expect(snapshot.threads.map((t) => t.id)).toEqual([agent.threadId]);
+    expect(snapshot.settings).toEqual({ ...defaultSettings, rootFolder: testRootFolder });
     expect(snapshot.heldDeliveries).toEqual({});
     expect(snapshot.seq).toBe(board.latestSeq());
     expect(snapshot.seq).toBe(board.eventsSince(0).at(-1)?.seq);
@@ -417,20 +481,20 @@ describe('a file database', () => {
     for (const folder of folders.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
   });
 
-  it('keeps everything, including the event log, across reopening', () => {
+  it('keeps everything, including the event log, across reopening, and writes no backup', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-board-'));
     folders.push(folder);
     const file = path.join(folder, 'board.sqlite');
 
-    const first = openBoard(file);
-    const channel = first.createChannel({ name: 'build', starter: { command: '/x', model: 'opus', effort: null } });
+    const first = openBoard(file, { defaultRootFolder: testRootFolder });
+    const channel = first.createChannel({ name: 'build' });
     const thread = first.createThread({ channelId: channel.id, author: owner, markdown: 'Remember me', labels: { a: 'b' } });
-    const agent = first.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    const { agent } = first.createAgentThread({ channelId: channel.id, markdown: '@janko hi', folder: 'C:\\code', model: null, effort: null });
     first.updateSettings({ loopLimit: 7 });
     const seq = first.latestSeq();
     first.close();
 
-    const second = openBoard(file);
+    const second = openBoard(file, { defaultRootFolder: testRootFolder });
     expect(second.listChannels()).toEqual([channel]);
     expect(second.getThread(thread.id)).toEqual(thread);
     expect(second.listMessages(thread.id)).toHaveLength(1);
@@ -441,5 +505,6 @@ describe('a file database', () => {
     second.createThread({ channelId: channel.id, author: owner, markdown: 'more' });
     expect(second.latestSeq()).toBeGreaterThan(seq);
     second.close();
+    expect(fs.existsSync(`${file}.pre-1.2.0`)).toBe(false);
   });
 });
