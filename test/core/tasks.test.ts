@@ -439,7 +439,7 @@ describe('Delivery in a Task thread', () => {
     expect(board.pendingDeliveries(bob.id)).toEqual([]);
   });
 
-  it('keeps reaching a holder whose Task is Blocked, never delivers Janko notes, and stops at release', () => {
+  it('keeps reaching a holder whose Task is Blocked, never delivers Pressure Cooker notes, and stops at release', () => {
     const { board, agent, task } = setup();
     const ada = agent('ada');
     const a = task('A');

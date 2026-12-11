@@ -28,7 +28,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onNewAgent
   return (
     <nav className="sidebar" aria-label="Channels and Agents">
       <header className="sidebar-title">
-        <h1 className="app-name">Janko</h1>
+        <h1 className="app-name">Pressure Cooker</h1>
         <button type="button" className="quiet pane-toggle" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={onToggleCollapsed}>«</button>
       </header>
 

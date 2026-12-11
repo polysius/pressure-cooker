@@ -15,7 +15,7 @@ let calls: string[];
 
 beforeEach(async () => {
   board = openBoard(':memory:');
-  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-agents-api-'));
+  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-agents-api-'));
   channel = board.createChannel({ name: 'build', projectFolder: folder });
   calls = [];
   server = await startServer({
@@ -55,7 +55,7 @@ describe('POST /api/agents', () => {
   });
 
   it("lets the request name another folder, and the model and effort default to the Board's settings", async () => {
-    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-agents-other-'));
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-agents-other-'));
     try {
       const { status, json } = await call('POST', '/api/agents', { name: 'bob', channelId: channel.id, brief: 'x', projectFolder: other });
       expect(status).toBe(201);

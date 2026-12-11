@@ -60,7 +60,7 @@ function Layout() {
       style={{ '--sidebar-width': panes.sidebarCollapsed ? `${RAIL_WIDTH}px` : `${shown.sidebar}px` } as CSSProperties}
     >
       {state.connection === 'down' && (
-        <p className="banner" role="alert">Connection to Janko lost. Reconnecting. What you see may be out of date.</p>
+        <p className="banner" role="alert">Connection to Pressure Cooker lost. Reconnecting. What you see may be out of date.</p>
       )}
       <Sidebar
         collapsed={panes.sidebarCollapsed}
@@ -83,7 +83,7 @@ function Layout() {
       )}
       <main className="main" style={{ gridTemplateColumns: mainColumns(state.openThreadId !== null, panes, shown.thread) }}>
         {!state.ready ? (
-          <p className="empty">Connecting to Janko.</p>
+          <p className="empty">Connecting to Pressure Cooker.</p>
         ) : channel ? (
           <ChannelPane
             key={channel.id}

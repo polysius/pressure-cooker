@@ -14,8 +14,8 @@ let uiDir: string;
 
 beforeEach(async () => {
   board = openBoard(':memory:');
-  uiDir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-ui-'));
-  fs.writeFileSync(path.join(uiDir, 'index.html'), '<h1>Janko</h1>');
+  uiDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-ui-'));
+  fs.writeFileSync(path.join(uiDir, 'index.html'), '<h1>Pressure Cooker</h1>');
   fs.writeFileSync(path.join(uiDir, 'app.js'), 'console.log(1)');
   server = await startServer({ board, port: 0, uiDir });
 });
@@ -401,10 +401,10 @@ describe('static files', () => {
     expect(js.headers.get('content-type')).toMatch(/javascript/);
 
     const fallback = await fetch(server.url + '/channels/ch_1');
-    expect(await fallback.text()).toBe('<h1>Janko</h1>');
+    expect(await fallback.text()).toBe('<h1>Pressure Cooker</h1>');
 
     const escape = await fetch(server.url + '/..%2f..%2fetc%2fpasswd');
-    expect(await escape.text()).toBe('<h1>Janko</h1>');
+    expect(await escape.text()).toBe('<h1>Pressure Cooker</h1>');
   });
 
   it('serves no pages without a uiDir', async () => {

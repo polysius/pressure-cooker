@@ -14,7 +14,7 @@ let folder: string;
 
 beforeEach(async () => {
   board = openBoard(':memory:');
-  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-tasks-api-'));
+  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-tasks-api-'));
   channel = board.createChannel({ name: 'build', projectFolder: folder });
   server = await startServer({ board, port: 0, agents: { stop: () => {}, end: () => {} } });
 });

@@ -264,7 +264,7 @@ describe('Task thread Deliveries', () => {
 
   // Task operations are build step 7, so the test turns a thread into a Task straight in the database.
   function boardWithTaskThread() {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-task-'));
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-task-'));
     const file = path.join(folder, 'board.sqlite');
     const board = openBoard(file);
     open.push({ board, folder });

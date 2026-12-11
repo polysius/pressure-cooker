@@ -11,7 +11,7 @@ import { watchBoard } from './notifier';
 const dataDirOverride = process.env.PRESSURE_COOKER_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
-// One Janko at a time: a second launch (such as the desktop shortcut) brings the first forward instead of
+// One Pressure Cooker at a time: a second launch (such as the desktop shortcut) brings the first forward instead of
 // failing on the port. This comes after userData is set, so a scratch instance has its own lock.
 const hasInstanceLock = app.requestSingleInstanceLock();
 if (!hasInstanceLock) app.quit();
@@ -24,7 +24,7 @@ function createWindow(url: string): void {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
-    title: 'Janko',
+    title: 'Pressure Cooker',
     // __dirname is dist/, so the icon sits one folder up. scripts/make-icon.mjs draws it.
     icon: path.join(__dirname, '..', 'build', 'icon.ico'),
   });
@@ -36,7 +36,7 @@ function createWindow(url: string): void {
   void mainWindow.loadURL(url);
 }
 
-/** Shows a Windows notification unless the Owner is already looking at Janko, as Slack does. */
+/** Shows a Windows notification unless the Owner is already looking at Pressure Cooker, as Slack does. */
 function showNotification(notification: Notification): void {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return;
   const toast = new ToastNotification({ title: notification.title, body: notification.body });
@@ -60,7 +60,7 @@ function openThread(threadId: string): void {
 /** The Browse buttons reach this through POST /api/dialogs/folder, so the UI needs no preload or IPC (ADR 0003). */
 async function pickFolder(options: { title?: string; defaultPath?: string }): Promise<string | null> {
   const parent = mainWindow ?? undefined;
-  // A dialog behind another window looks like a hang, so bring Janko forward first.
+  // A dialog behind another window looks like a hang, so bring Pressure Cooker forward first.
   parent?.focus();
   const dialogOptions = { ...options, properties: ['openDirectory' as const, 'createDirectory' as const] };
   const result = parent ? await dialog.showOpenDialog(parent, dialogOptions) : await dialog.showOpenDialog(dialogOptions);
@@ -80,7 +80,7 @@ async function start(): Promise<RunningServer> {
     mcp: { command: process.execPath, args: [path.join(__dirname, 'mcp.cjs')], env: { ELECTRON_RUN_AS_NODE: '1' } },
   });
 
-  // PRESSURE_COOKER_PORT=0 lets the smoke test pick a free port without clashing with a running Janko.
+  // PRESSURE_COOKER_PORT=0 lets the smoke test pick a free port without clashing with a running Pressure Cooker.
   const port = process.env.PRESSURE_COOKER_PORT === undefined ? DEFAULT_PORT : Number(process.env.PRESSURE_COOKER_PORT);
   const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine, pickFolder });
   engine.start(server.url);
@@ -110,9 +110,9 @@ function reportStartupFailure(error: unknown): void {
   console.error(JSON.stringify({ event: 'pressure-cooker.startup-failed', code, message }));
   const detail =
     code === 'EADDRINUSE'
-      ? 'Another Janko may already be running on this port. Set PRESSURE_COOKER_PORT to pick another port.'
+      ? 'Another Pressure Cooker may already be running on this port. Set PRESSURE_COOKER_PORT to pick another port.'
       : message;
-  dialog.showErrorBox('Janko could not start', detail);
+  dialog.showErrorBox('Pressure Cooker could not start', detail);
   app.exit(1);
 }
 
@@ -126,7 +126,7 @@ app.on('second-instance', () => {
 async function startApp(): Promise<void> {
   await app.whenReady();
   // Windows shows notifications only for an app with an identity.
-  app.setAppUserModelId('Janko');
+  app.setAppUserModelId('Pressure Cooker');
   const server = await start();
   createWindow(server.url);
   console.log(JSON.stringify({ event: 'pressure-cooker.ready', url: server.url, dataDir: app.getPath('userData') }));

@@ -42,7 +42,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new ApiError('Cannot reach Janko. Check that the app is running.');
+    throw new ApiError('Cannot reach Pressure Cooker. Check that the app is running.');
   }
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {

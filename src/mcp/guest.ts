@@ -1,7 +1,7 @@
 // How a Guest names and registers itself. Apart from janko-mcp.ts, which starts the server on import, so tests can use it.
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { JankoApi } from './api-client';
+import { BoardApi } from './api-client';
 
 /**
  * The name a Guest takes when PRESSURE_COOKER_GUEST_NAME is not set. The same name is the same Guest, so the folder
@@ -13,12 +13,12 @@ export function defaultGuestName(cwd: string, suffix: () => string = () => rando
 
 /**
  * Registers the Guest the first time its id is asked for. A failed registration is not remembered, so once
- * Janko is running, the next call goes through.
+ * Pressure Cooker is running, the next call goes through.
  */
 export function lazyGuestId(url: string, name: string): () => Promise<string> {
   let registered: Promise<string> | null = null;
   return () => {
-    registered ??= JankoApi.registerGuest(url, name).then(
+    registered ??= BoardApi.registerGuest(url, name).then(
       (guest) => guest.id,
       (error: unknown) => {
         registered = null;

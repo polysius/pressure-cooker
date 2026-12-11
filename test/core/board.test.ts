@@ -279,7 +279,7 @@ describe('default Channels', () => {
   });
 
   it('remembers the flag across a reopen, and skips a name that is already taken', () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'janko-seed-')), 'board.sqlite');
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-seed-')), 'board.sqlite');
     const first = openBoard(file);
     first.createChannel({ name: 'build', projectFolder: 'C:\\mine' });
     expect(first.seedDefaultChannels().map((c) => c.name)).toEqual(['general', 'grill-me']);
@@ -336,7 +336,7 @@ describe('model settings and Agent rows from before effort existed', () => {
   });
 
   it('adds the effort column to an older database and reads its Agents with a null effort', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-old-board-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-old-board-'));
     const file = path.join(dir, 'board.db');
     try {
       const old = new DatabaseSync(file);
@@ -362,7 +362,7 @@ describe('model settings and Agent rows from before effort existed', () => {
 
 describe('Deliveries in a database from before the dropped state', () => {
   it('keeps its Deliveries and can drop them', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-old-deliveries-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-old-deliveries-'));
     const file = path.join(dir, 'board.db');
     try {
       const old = new DatabaseSync(file);
@@ -418,7 +418,7 @@ describe('a file database', () => {
   });
 
   it('keeps everything, including the event log, across reopening', () => {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-board-'));
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-board-'));
     folders.push(folder);
     const file = path.join(folder, 'board.sqlite');
 

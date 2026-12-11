@@ -4,7 +4,7 @@ import type { AgentId, AgentStatus, TaskState, ThreadId } from '../core/model';
 import { notificationFor, type Notification } from './notifications';
 
 /**
- * Subscribes to events from now on. History is never replayed, so starting Janko stays quiet.
+ * Subscribes to events from now on. History is never replayed, so starting Pressure Cooker stays quiet.
  * Statuses the decision needs "before" are remembered here, seeded from the Board as it is now.
  * Returns the function that stops watching.
  */

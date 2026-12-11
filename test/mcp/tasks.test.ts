@@ -1,10 +1,10 @@
-// The Task tools of the Janko MCP server, over the SDK's in-memory transport against a real API server.
+// The Task tools of the `janko` MCP server, over the SDK's in-memory transport against a real API server.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openBoard, type Board } from '../../src/core/board';
 import type { Agent, Channel } from '../../src/core/model';
-import { JankoApi } from '../../src/mcp/api-client';
+import { BoardApi } from '../../src/mcp/api-client';
 import { createJankoMcpServer, type Identity } from '../../src/mcp/server';
 import { startServer, type RunningServer } from '../../src/server/server';
 
@@ -28,7 +28,7 @@ afterEach(async () => {
 
 const newAgent = (name: string): Agent => board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null, effort: null });
 
-async function connect(who: Identity, api: JankoApi): Promise<Client> {
+async function connect(who: Identity, api: BoardApi): Promise<Client> {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createJankoMcpServer(api, who).connect(serverSide);
   const client = new Client({ name: 'test', version: '1.0.0' });
@@ -37,7 +37,7 @@ async function connect(who: Identity, api: JankoApi): Promise<Client> {
   return client;
 }
 
-const asAgent = (agent: Agent) => connect({ kind: 'agent', id: agent.id }, new JankoApi(server.url, agent.id));
+const asAgent = (agent: Agent) => connect({ kind: 'agent', id: agent.id }, new BoardApi(server.url, agent.id));
 
 async function use(client: Client, name: string, args: Record<string, unknown> = {}) {
   const result = await client.callTool({ name, arguments: args });
@@ -62,8 +62,8 @@ describe('who gets the Task tools', () => {
   });
 
   it('offers none to a Guest', async () => {
-    const guest = await JankoApi.registerGuest(server.url, 'visitor');
-    const client = await connect({ kind: 'guest' }, new JankoApi(server.url, guest.id));
+    const guest = await BoardApi.registerGuest(server.url, 'visitor');
+    const client = await connect({ kind: 'guest' }, new BoardApi(server.url, guest.id));
     const names = (await client.listTools()).tools.map((t) => t.name);
     for (const name of taskTools) expect(names).not.toContain(name);
   });

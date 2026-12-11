@@ -7,7 +7,7 @@ export function authorName(state: BoardState, author: Author): string {
     case 'owner':
       return 'You';
     case 'janko':
-      return 'Janko';
+      return 'Pressure Cooker';
     case 'agent':
       return state.agents[author.agentId]?.name ?? 'Unknown Agent';
     case 'guest':
