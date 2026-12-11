@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { defaultSettings, type Settings } from '../../core/model';
 import { api, describeError } from '../board/api';
+import { changedSettings } from '../board/settings';
 import { useBoard } from '../board/BoardProvider';
 import { Dialog } from './Dialog';
 import { EffortSelect } from './EffortSelect';
@@ -25,7 +26,8 @@ export function SettingsForm({ onClose }: SettingsFormProps) {
     setSaving(true);
     setError(null);
     try {
-      const saved = await api.updateSettings(values);
+      // Only what the Owner changed is sent, so saving never stores the default root folder as a choice.
+      const saved = await api.updateSettings(changedSettings(state.settings, values));
       dispatch({ type: 'adopt', event: { type: 'settings', settings: saved } });
       onClose();
     } catch (failure) {
