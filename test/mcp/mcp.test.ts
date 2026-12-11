@@ -3,33 +3,40 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openBoard, type Board } from '../../src/core/board';
+import type { Board } from '../../src/core/board';
 import type { Agent, Channel } from '../../src/core/model';
 import { BoardApi } from '../../src/mcp/api-client';
 import { defaultGuestName, lazyGuestId } from '../../src/mcp/guest';
 import { createJankoMcpServer, type Identity } from '../../src/mcp/server';
 import { startServer, type RunningServer } from '../../src/server/server';
+import { scratchBoard, type ScratchBoard } from '../server/helpers';
 
+let scratch: ScratchBoard;
 let board: Board;
 let server: RunningServer;
 let channel: Channel;
 let clients: Client[];
 
 beforeEach(async () => {
-  board = openBoard(':memory:');
-  channel = board.createChannel({ name: 'build', projectFolder: 'C:\\code\\app' });
-  server = await startServer({ board, port: 0 });
+  scratch = scratchBoard();
+  board = scratch.board;
+  channel = board.createChannel({ name: 'build' });
+  server = await startServer({ board, folders: scratch.folders, port: 0 });
   clients = [];
 });
 
 afterEach(async () => {
   await Promise.all(clients.map((client) => client.close()));
   await server.close();
-  board.close();
+  scratch.dispose();
 });
 
-function newAgent(name: string): Agent {
-  return board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null, effort: null });
+/** An Agent in a Thread titled `title`. Every Agent is called @janko, so tests tell them apart by their Thread. */
+function newAgent(title: string): Agent {
+  const { agent, message } = board.createAgentThread({ channelId: channel.id, markdown: `@janko ${title}`, title, folder: 'C:\\code\\app', model: null, effort: null });
+  // Its start Message is already read, so a test sees only the Deliveries it causes.
+  board.markDeliveriesSent(agent.id, [message.id]);
+  return agent;
 }
 
 async function connect(who: Identity, api: BoardApi): Promise<Client> {
@@ -55,10 +62,10 @@ async function use(client: Client, name: string, args: Record<string, unknown> =
 }
 
 describe('reading the Board', () => {
-  it('list_channels shows names, ids and Project folders', async () => {
+  it('list_channels shows names and ids', async () => {
     const client = await asAgent(newAgent('ada'));
     const { text } = await use(client, 'list_channels');
-    expect(text).toBe(`#build  (id ${channel.id})  project folder: C:\\code\\app`);
+    expect(text).toBe(`#build  (id ${channel.id})`);
   });
 
   it('list_threads filters by Channel name or id, and by Label', async () => {
@@ -69,9 +76,9 @@ describe('reading the Board', () => {
     const client = await asAgent(ada);
 
     const all = await use(client, 'list_threads', { channel: '#build' });
-    expect(all.text).toContain('"Crash on save"  by ada (Agent)');
+    expect(all.text).toContain('"Crash on save"  by @janko (thread "ada")');
     expect(all.text).toContain('"Plan the week"  by the Owner');
-    expect(all.text).toContain("(an Agent's Home thread)");
+    expect(all.text).toContain('(has an Agent)');
 
     const bugs = await use(client, 'list_threads', { channel: channel.id, label: 'kind=bug' });
     expect(bugs.text).toContain(bug.id);
@@ -90,7 +97,7 @@ describe('reading the Board', () => {
     const guest = board.registerGuest('visitor');
     const thread = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Where are we?' });
     board.postMessage({ threadId: thread.id, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'Halfway.' } });
-    board.postMessage({ threadId: thread.id, author: { kind: 'janko' }, body: { kind: 'note', text: 'Ada went Idle.' } });
+    board.postMessage({ threadId: thread.id, author: { kind: 'app' }, body: { kind: 'notice', text: 'Ada went Idle.' } });
     const toolCall = board.postMessage({
       threadId: thread.id,
       author: { kind: 'agent', agentId: ada.id },
@@ -102,9 +109,10 @@ describe('reading the Board', () => {
     const plain = await use(client, 'read_messages', { thread_id: thread.id });
     expect(plain.text).toContain(`Thread ${thread.id} "Where are we?" in #build`);
     expect(plain.text).toContain('the Owner');
+    expect(plain.text).toContain('Pressure Cooker');
     expect(plain.text).toContain('visitor (Guest)');
     expect(plain.text).toContain('Halfway.');
-    expect(plain.text).toContain('(note): Ada went Idle.');
+    expect(plain.text).toContain('(notice): Ada went Idle.');
     expect(plain.text).not.toContain('Bash');
     expect(plain.text).not.toContain(ada.id);
 
@@ -139,7 +147,7 @@ describe('wait_for_messages', () => {
     expect(text).toMatch(/Cursor: \d+/);
   });
 
-  it('ignores its own Messages, notes and other Threads when asked for one Thread', async () => {
+  it('ignores its own Messages, notices and other Threads when asked for one Thread', async () => {
     const ada = newAgent('ada');
     const mine = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Mine' });
     const other = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Other' });
@@ -148,7 +156,7 @@ describe('wait_for_messages', () => {
     const waiting = use(client, 'wait_for_messages', { thread_id: mine.id, timeout_seconds: 1 });
     await new Promise((resolve) => setTimeout(resolve, 100));
     board.postMessage({ threadId: mine.id, author: { kind: 'agent', agentId: ada.id }, body: { kind: 'text', markdown: 'my own words' } });
-    board.postMessage({ threadId: mine.id, author: { kind: 'janko' }, body: { kind: 'note', text: 'a note' } });
+    board.postMessage({ threadId: mine.id, author: { kind: 'app' }, body: { kind: 'notice', text: 'a note' } });
     board.postMessage({ threadId: other.id, author: { kind: 'owner' }, body: { kind: 'text', markdown: 'elsewhere' } });
 
     const { text } = await waiting;
@@ -174,7 +182,7 @@ describe('writing to the Board', () => {
     const { text } = await use(client, 'post', { channel: 'build', markdown: 'Found a bug\n\nDetails', labels: { kind: 'bug' } });
 
     const thread = board.listThreads(channel.id).find((t) => t.title === 'Found a bug');
-    expect(thread).toMatchObject({ kind: 'plain', labels: { kind: 'bug' }, createdBy: { kind: 'agent', agentId: ada.id } });
+    expect(thread).toMatchObject({ kind: 'note', labels: { kind: 'bug' }, createdBy: { kind: 'agent', agentId: ada.id } });
     expect(text).toBe(`Posted a new thread ${thread?.id} "Found a bug" in #build.`);
     expect(board.listMessages(thread?.id as never)).toHaveLength(1);
     expect(await use(client, 'post', { channel: 'nope', markdown: 'x' })).toMatchObject({ isError: true });
@@ -206,7 +214,7 @@ describe('writing to the Board', () => {
 describe('a Guest that starts before Pressure Cooker is running', () => {
   /** An address nothing listens on, until a Pressure Cooker is started there. */
   async function freePort(): Promise<number> {
-    const probe = await startServer({ board: openBoard(':memory:'), port: 0 });
+    const probe = await startServer({ board, folders: scratch.folders, port: 0 });
     const { port } = probe;
     await probe.close();
     return port;
@@ -222,7 +230,7 @@ describe('a Guest that starts before Pressure Cooker is running', () => {
     expect(down.text).toContain('Cannot reach Pressure Cooker');
     expect(board.listGuests()).toEqual([]);
 
-    const late = await startServer({ board, port });
+    const late = await startServer({ board, folders: scratch.folders, port });
     try {
       const up = await use(client, 'post', { channel: 'build', markdown: 'Now I can reach you' });
       expect(up.isError).toBe(false);
@@ -279,26 +287,42 @@ describe('Guests', () => {
     const agentTools = (await agent.listTools()).tools.map((t) => t.name).sort();
 
     expect(guestTools).toEqual(['list_channels', 'list_threads', 'post', 'read_messages', 'reply', 'wait_for_messages']);
-    const taskTools = ['create_tasks', 'list_tasks', 'claim_task', 'complete_task', 'fail_task', 'block_task', 'release_task'];
-    expect(agentTools).toEqual([...guestTools, 'set_labels', ...taskTools].sort());
+    expect(agentTools).toEqual([...guestTools, 'set_labels'].sort());
   });
 });
 
 describe('Delivery between Agents', () => {
-  it("an Agent's reply in another Agent's Home thread becomes a pending Delivery with the first as author", async () => {
+  it("an Agent's reply in another Agent's Thread becomes a pending Delivery with the first as author", async () => {
     const ada = newAgent('ada');
     const bob = newAgent('bob');
     const client = await asAgent(ada);
 
-    await use(client, 'reply', { thread_id: bob.homeThreadId, markdown: 'Can you review my branch?' });
+    await use(client, 'reply', { thread_id: bob.threadId, markdown: 'Can you review my branch?' });
 
     const [pending, ...rest] = board.pendingDeliveries(bob.id);
     expect(rest).toEqual([]);
     expect(pending?.message).toMatchObject({
-      threadId: bob.homeThreadId,
+      threadId: bob.threadId,
       author: { kind: 'agent', agentId: ada.id },
       body: { kind: 'text', markdown: 'Can you review my branch?' },
     });
     expect(board.pendingDeliveries(ada.id)).toEqual([]);
+  });
+});
+
+describe('Task tools', () => {
+  it('are not offered by default, and are with taskTools', async () => {
+    const api = new BoardApi(server.url, newAgent('ada').id);
+    const names = async (options?: { taskTools: boolean }) => {
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      await createJankoMcpServer(api, { kind: 'agent', id: newAgent('bob').id }, options).connect(serverSide);
+      const client = new Client({ name: 'test', version: '1.0.0' });
+      await client.connect(clientSide);
+      clients.push(client);
+      return (await client.listTools()).tools.map((t) => t.name);
+    };
+
+    expect(await names()).not.toContain('claim_task');
+    expect(await names({ taskTools: true })).toContain('claim_task');
   });
 });

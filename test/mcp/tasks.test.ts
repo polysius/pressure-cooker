@@ -2,35 +2,40 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openBoard, type Board } from '../../src/core/board';
+import type { Board } from '../../src/core/board';
 import type { Agent, Channel } from '../../src/core/model';
 import { BoardApi } from '../../src/mcp/api-client';
 import { createJankoMcpServer, type Identity } from '../../src/mcp/server';
 import { startServer, type RunningServer } from '../../src/server/server';
+import { newAgent as newThreadAgent } from '../core/helpers';
+import { scratchBoard, type ScratchBoard } from '../server/helpers';
 
+let scratch: ScratchBoard;
 let board: Board;
 let server: RunningServer;
 let channel: Channel;
 let clients: Client[];
 
 beforeEach(async () => {
-  board = openBoard(':memory:');
-  channel = board.createChannel({ name: 'build', projectFolder: 'C:\\code\\app' });
-  server = await startServer({ board, port: 0 });
+  scratch = scratchBoard();
+  board = scratch.board;
+  channel = board.createChannel({ name: 'build' });
+  server = await startServer({ board, folders: scratch.folders, port: 0 });
   clients = [];
 });
 
 afterEach(async () => {
   await Promise.all(clients.map((client) => client.close()));
   await server.close();
-  board.close();
+  scratch.dispose();
 });
 
-const newAgent = (name: string): Agent => board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null, effort: null });
+const newAgent = (name: string): Agent => newThreadAgent(board, channel.id, name);
 
 async function connect(who: Identity, api: BoardApi): Promise<Client> {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createJankoMcpServer(api, who).connect(serverSide);
+  // The Task tools are off by default since 1.2.0. These tests keep that code working for the later PR automation.
+  await createJankoMcpServer(api, who, { taskTools: true }).connect(serverSide);
   const client = new Client({ name: 'test', version: '1.0.0' });
   await client.connect(clientSide);
   clients.push(client);
