@@ -137,13 +137,15 @@ export function createJankoMcpServer(api: JankoApi, who: Identity): McpServer {
         channel: z.string().describe('The Channel name, such as "build", or its id.'),
         markdown: z.string().min(1).describe('The first Message.'),
         title: z.string().optional().describe("The Thread's title. Default: the first line of the Message."),
-        labels: z.record(z.string(), z.string()).optional().describe('Labels as key=value pairs.'),
+        // A Guest cannot set Labels, so it is not offered this parameter, the same as it is not offered set_labels.
+        ...(who.kind === 'agent' ? { labels: z.record(z.string(), z.string()).optional().describe('Labels as key=value pairs.') } : {}),
       },
     },
     ({ channel, markdown, title, labels }) =>
       reply(async () => {
         const found = findChannel(await api.board(), channel);
-        const { thread } = await api.createThread({ channelId: found.id as ChannelId, markdown, title, labels });
+        const allowedLabels = who.kind === 'agent' ? labels : undefined;
+        const { thread } = await api.createThread({ channelId: found.id as ChannelId, markdown, title, labels: allowedLabels });
         return `Posted a new thread ${thread.id} "${thread.title}" in #${found.name}.`;
       }),
   );

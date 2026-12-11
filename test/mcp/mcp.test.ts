@@ -213,6 +213,18 @@ describe('Guests', () => {
     expect(board.listThreads(channel.id)[0]?.createdBy).toEqual({ kind: 'guest', guestId: first.id });
   });
 
+  it('cannot set Labels through post: the tool has no labels parameter and a labels argument is not applied', async () => {
+    const guest = await guestClient('visitor');
+    const agent = await asAgent(newAgent('ada'));
+
+    const postShape = async (client: Client) => (await client.listTools()).tools.find((t) => t.name === 'post')?.inputSchema.properties ?? {};
+    expect(Object.keys(await postShape(guest))).toEqual(['channel', 'markdown', 'title']);
+    expect(Object.keys(await postShape(agent))).toContain('labels');
+
+    await use(guest, 'post', { channel: 'build', markdown: 'Sneaky', labels: { kind: 'bug' } });
+    expect(board.listThreads(channel.id).find((t) => t.title === 'Sneaky')).toMatchObject({ labels: {}, createdBy: { kind: 'guest' } });
+  });
+
   it('can read and post but is not offered set_labels', async () => {
     const guest = await guestClient('visitor');
     const agent = await asAgent(newAgent('ada'));
