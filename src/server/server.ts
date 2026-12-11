@@ -13,6 +13,7 @@ import {
   eventsQuery,
   eventsWsQuery,
   labelsPatchBody,
+  pickFolderBody,
   postMessageBody,
   registerGuestBody,
   settingsPatchBody,
@@ -29,6 +30,8 @@ export interface StartServerOptions {
   uiDir?: string;
   /** The Agent engine. Without it the server has no Agent routes. */
   agents?: AgentControl;
+  /** Opens the native folder picker. It resolves to the chosen folder, or null if the Owner cancelled. */
+  pickFolder?: (options: { title?: string; defaultPath?: string }) => Promise<string | null>;
 }
 
 export interface RunningServer {
@@ -185,6 +188,13 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
 
     route('GET', '/api/settings', () => ok(board.getSettings())),
     route('PATCH', '/api/settings', async (ctx) => ok(board.updateSettings(await ctx.body(settingsPatchBody)))),
+
+    route('POST', '/api/dialogs/folder', async (ctx) => {
+      const { pickFolder } = options;
+      if (!pickFolder) throw new HttpError(501, 'This Janko cannot open a folder picker.');
+      const { title, defaultPath } = await ctx.optionalBody(pickFolderBody);
+      return ok({ path: await pickFolder({ title, defaultPath }) });
+    }),
 
     ...taskRoutes(board).map((r) => route(r.method, r.path, r.handler)),
     ...(options.agents ? agentRoutes(board, options.agents).map((r) => route(r.method, r.path, r.handler)) : []),

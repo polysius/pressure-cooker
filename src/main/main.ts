@@ -11,12 +11,23 @@ import { watchBoard } from './notifier';
 const dataDirOverride = process.env.JANKO_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
+// One Janko at a time: a second launch (such as the desktop shortcut) brings the first forward instead of
+// failing on the port. This comes after userData is set, so a scratch instance has its own lock.
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.quit();
+
 const DEFAULT_PORT = 4317;
 
 let mainWindow: BrowserWindow | null = null;
 
 function createWindow(url: string): void {
-  mainWindow = new BrowserWindow({ width: 1280, height: 820, title: 'Janko' });
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    title: 'Janko',
+    // __dirname is dist/, so the icon sits one folder up. scripts/make-icon.mjs draws it.
+    icon: path.join(__dirname, '..', 'build', 'icon.ico'),
+  });
   void mainWindow.loadURL(url);
 }
 
@@ -38,6 +49,16 @@ function openThread(threadId: string): void {
   void mainWindow.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`);
 }
 
+/** The Browse buttons reach this through POST /api/dialogs/folder, so the UI needs no preload or IPC (ADR 0003). */
+async function pickFolder(options: { title?: string; defaultPath?: string }): Promise<string | null> {
+  const parent = mainWindow ?? undefined;
+  // A dialog behind another window looks like a hang, so bring Janko forward first.
+  parent?.focus();
+  const dialogOptions = { ...options, properties: ['openDirectory' as const, 'createDirectory' as const] };
+  const result = parent ? await dialog.showOpenDialog(parent, dialogOptions) : await dialog.showOpenDialog(dialogOptions);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
 async function start(): Promise<RunningServer> {
   const dataDir = app.getPath('userData');
   const board = openBoard(path.join(dataDir, 'board.sqlite'));
@@ -53,7 +74,7 @@ async function start(): Promise<RunningServer> {
 
   // JANKO_PORT=0 lets the smoke test pick a free port without clashing with a running Janko.
   const port = process.env.JANKO_PORT === undefined ? DEFAULT_PORT : Number(process.env.JANKO_PORT);
-  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine });
+  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine, pickFolder });
   engine.start(server.url);
   // After the engine's own start-up changes, so only what happens from here on is announced.
   const stopWatching = watchBoard(board, showNotification);
@@ -87,12 +108,23 @@ function reportStartupFailure(error: unknown): void {
   app.exit(1);
 }
 
-app.whenReady().then(async () => {
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+async function startApp(): Promise<void> {
+  await app.whenReady();
   // Windows shows notifications only for an app with an identity.
   app.setAppUserModelId('Janko');
   const server = await start();
   createWindow(server.url);
   console.log(JSON.stringify({ event: 'janko.ready', url: server.url, dataDir: app.getPath('userData') }));
-}).catch(reportStartupFailure);
+}
+
+// A second instance has already asked to quit. It must not open the Board or take the port.
+if (hasInstanceLock) startApp().catch(reportStartupFailure);
 
 app.on('window-all-closed', () => app.quit());
