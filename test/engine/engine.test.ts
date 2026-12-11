@@ -44,9 +44,9 @@ interface Harness {
   engine: AgentEngine;
   folder: string;
   dataDir: string;
-  /** Creates an Agent. Its brief, if given, is sent as the Owner's first Message. */
+  /** Creates an Agent in a Thread of its own. Its brief, if given, is the Owner's start Message. */
   createAgent(name?: string, brief?: string): Agent;
-  /** The Owner writes in an Agent's Home thread. */
+  /** The Owner writes in an Agent's Thread. */
   say(agent: Agent, markdown: string): void;
   /** What each fake claude process logged, oldest first. */
   starts(): LogEntry[];
@@ -61,9 +61,10 @@ afterEach(async () => {
 });
 
 function setup(options: SetupOptions = {}): Harness {
-  const board = openBoard(':memory:');
-  const channel = board.createChannel({ name: 'build' });
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-engine-project-'));
+  // The root is inside the scratch folder and nothing makes it, so no test touches the home folder.
+  const board = openBoard(':memory:', { defaultRootFolder: path.join(folder, 'root') });
+  const channel = board.createChannel({ name: 'build' });
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-engine-data-'));
   const logFile = path.join(dataDir, 'fake-claude.log');
   const engine = new AgentEngine({
@@ -92,7 +93,7 @@ function setup(options: SetupOptions = {}): Harness {
       ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as LogEntry)
       : [];
   const say = (agent: Agent, markdown: string) => {
-    board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'owner' }, body: { kind: 'text', markdown } });
+    board.postMessage({ threadId: agent.threadId, author: { kind: 'owner' }, body: { kind: 'text', markdown } });
   };
 
   return {
@@ -102,8 +103,16 @@ function setup(options: SetupOptions = {}): Harness {
     folder,
     dataDir,
     createAgent(name = 'ada', brief) {
-      const agent = board.createAgent({ name, channelId: channel.id, projectFolder: folder, model: null, effort: null });
-      if (brief !== undefined) say(agent, brief);
+      const { agent, message } = board.createAgentThread({
+        channelId: channel.id,
+        markdown: brief ?? `@janko ${name}`,
+        folder,
+        model: null,
+        effort: null,
+        name,
+      });
+      // Without a brief the start Message is already read, so the Agent stays asleep until the test says something.
+      if (brief === undefined) board.markDeliveriesSent(agent.id, [message.id]);
       return agent;
     },
     say,
@@ -111,7 +120,7 @@ function setup(options: SetupOptions = {}): Harness {
     stdin: () => log().filter((entry) => entry.kind === 'stdin'),
     replies: (agent) =>
       board
-        .listMessages(agent.homeThreadId)
+        .listMessages(agent.threadId)
         .flatMap((m) => (m.author.kind === 'agent' && m.author.agentId === agent.id && m.body.kind === 'text' ? [m.body.markdown] : [])),
     status: (agent) => board.getAgent(agent.id)?.status ?? 'ended',
   };
@@ -142,16 +151,26 @@ function flagValue(argv: string[] | undefined, flag: string): string | undefined
   return index >= 0 ? argv?.[index + 1] : undefined;
 }
 
+function textOfMessage(h: Harness, id: Message['id']): string {
+  const body = h.board.getMessage(id)?.body;
+  return body?.kind === 'text' ? body.markdown : '';
+}
+
 function deliveryStates(h: Harness, agent: Agent): string[] {
-  return h.board.listDeliveries(agent.id).map((delivery) => delivery.state);
+  // The Delivery of the start Message that `createAgent` marks read at once is not part of what these tests are about.
+  const silentStart = `@janko ${agent.name}`;
+  return h.board
+    .listDeliveries(agent.id)
+    .filter((delivery) => !(delivery.messageId === agent.startMessageId && h.board.getMessage(delivery.messageId)?.body.kind === 'text' && textOfMessage(h, delivery.messageId) === silentStart))
+    .map((delivery) => delivery.state);
 }
 
 function homeMessages(h: Harness, agent: Agent): Message[] {
-  return h.board.listMessages(agent.homeThreadId);
+  return h.board.listMessages(agent.threadId);
 }
 
 function notes(h: Harness, agent: Agent): string[] {
-  return homeMessages(h, agent).flatMap((m) => (m.body.kind === 'note' ? [m.body.text] : []));
+  return homeMessages(h, agent).flatMap((m) => (m.body.kind === 'notice' ? [m.body.text] : []));
 }
 
 /** Records the Agent's status each time it changes. */
@@ -179,7 +198,7 @@ function notificationsFor(events: Agent[]): { atEvent: number }[] {
   events.forEach((agent, index) => {
     const event: BoardEvent = { type: 'agent', agent };
     const previousAgentStatus = events[index - 1]?.status ?? null;
-    const context = { previousAgentStatus, previousTaskState: null, latestAgentText: null, agent: null };
+    const context = { previousAgentStatus, latestAgentText: null, thread: { id: agent.threadId, title: 'A Thread' } };
     if (notificationFor(event, context)) raised.push({ atEvent: index });
   });
   return raised;
@@ -194,7 +213,7 @@ async function startAndAnswer(h: Harness, brief: string, name?: string): Promise
 }
 
 describe('starting an Agent', () => {
-  it('runs claude clean and unrestricted, and shows its reply in the Home thread', async () => {
+  it('runs claude clean and unrestricted in the Thread folder, and shows its reply in the Thread', async () => {
     const h = setup({
       env: {
         ANTHROPIC_API_KEY: 'secret',
@@ -218,9 +237,10 @@ describe('starting an Agent', () => {
     expect(start?.envNames?.filter((name) => !name.startsWith('PRESSURE_COOKER'))).toEqual(['CLAUDE_CONFIG_DIR']);
 
     const prompt = flagValue(start?.argv, '--append-system-prompt') ?? '';
-    expect(prompt).toContain('ada');
-    expect(prompt).toContain('#build');
-    expect(prompt).toContain(agent.homeThreadId);
+    const thread = h.board.getThread(agent.threadId);
+    expect(prompt).toContain(`You are @${agent.name}, the Agent of the Thread "${thread?.title}" (id ${agent.threadId}) in #build`);
+    expect(prompt).toContain(`You work in ${h.folder}.`);
+    expect(prompt).not.toContain('complete_task');
 
     const mcpConfigPath = flagValue(start?.argv, '--mcp-config') ?? '';
     const mcpConfig = JSON.parse(fs.readFileSync(mcpConfigPath, 'utf8'));
@@ -247,18 +267,18 @@ describe('starting an Agent', () => {
     expect(tools[0]?.input).toMatchObject({ file_path: 'src/a.ts' });
   });
 
-  it('does not start when the Project folder is missing, and says so', async () => {
+  it('does not start when its folder is missing, and says so', async () => {
     const h = setup();
-    const agent = h.board.createAgent({
-      name: 'lost',
+    const { agent } = h.board.createAgentThread({
       channelId: h.channel.id,
-      projectFolder: path.join(h.folder, 'not-there'),
-      model: null, effort: null,
+      markdown: 'hello',
+      folder: path.join(h.folder, 'not-there'),
+      model: null,
+      effort: null,
     });
-    h.say(agent, 'hello');
-    await until(() => notes(h, agent).length === 1, 'a note');
+    await until(() => notes(h, agent).length === 1, 'a notice');
 
-    expect(notes(h, agent)[0]).toContain('Project folder does not exist');
+    expect(notes(h, agent)[0]).toContain('its folder does not exist');
     expect(h.starts()).toHaveLength(0);
     expect(h.status(agent)).toBe('idle');
   });
@@ -484,12 +504,12 @@ describe('tool lines that never get a result', () => {
     const h = setup({ start: false });
     const agent = h.createAgent();
     const open = h.board.postMessage({
-      threadId: agent.homeThreadId,
+      threadId: agent.threadId,
       author: { kind: 'agent', agentId: agent.id },
       body: { kind: 'tool', toolUseId: 'toolu_old', name: 'Bash', input: {}, output: null, isError: false },
     });
     const finished = h.board.postMessage({
-      threadId: agent.homeThreadId,
+      threadId: agent.threadId,
       author: { kind: 'agent', agentId: agent.id },
       body: { kind: 'tool', toolUseId: 'toolu_done', name: 'Read', input: {}, output: 'fine', isError: false },
     });
@@ -513,9 +533,9 @@ describe('End and waking', () => {
     expect(h.status(agent)).toBe('ended');
 
     const guest = h.board.registerGuest('visitor');
-    const other = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null, effort: null });
-    h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'psst' } });
-    h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'agent', agentId: other.id }, body: { kind: 'text', markdown: 'hey' } });
+    const other = h.createAgent('bob');
+    h.board.postMessage({ threadId: agent.threadId, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'psst' } });
+    h.board.postMessage({ threadId: agent.threadId, author: { kind: 'agent', agentId: other.id }, body: { kind: 'text', markdown: 'hey' } });
     await pause(300);
     expect(h.starts()).toHaveLength(1);
     expect(h.status(agent)).toBe('ended');
@@ -545,7 +565,7 @@ describe('End and waking', () => {
     const guest = h.board.registerGuest('visitor');
 
     h.engine.end(agent.id);
-    h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'psst' } });
+    h.board.postMessage({ threadId: agent.threadId, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'psst' } });
 
     await pause(500);
     expect(h.starts()).toHaveLength(1);
@@ -562,7 +582,7 @@ describe('End and waking', () => {
 
     expect(h.status(agent)).toBe('ended');
     expect(h.board.getThread(task.id)).toMatchObject({ task: { status: { state: 'ready' } } });
-    const noteTexts = h.board.listMessages(task.id).flatMap((m) => (m.body.kind === 'note' ? [m.body.text] : []));
+    const noteTexts = h.board.listMessages(task.id).flatMap((m) => (m.body.kind === 'notice' ? [m.body.text] : []));
     expect(noteTexts).toEqual(['ada claimed this Task.', 'ada was Ended, so this Task was released.']);
   });
 
@@ -577,20 +597,12 @@ describe('End and waking', () => {
     await until(() => h.stdin().some((entry) => entry.line?.includes('use the v2 API')), 'the Task Message to reach claude');
   });
 
-  it('tells an Agent started on a Task which Task it holds', () => {
-    const h = setup({ start: false });
-    const task = h.board.createTask({ channelId: h.channel.id, author: { kind: 'owner' }, title: 'Fix it', markdown: 'Fix it' });
-    const agent = h.board.createAgent({ name: 'ada', channelId: h.channel.id, projectFolder: h.folder, model: null, effort: null, startedOnTask: task.id });
-    const prompt = buildSystemPrompt(agent, h.channel, defaultSettings);
-    expect(prompt).toContain(`thread ${task.id}`);
-    expect(prompt).toContain('complete_task');
-  });
-
   it('tells an Agent which model and effort its subagents run on, from the settings', () => {
     const h = setup({ start: false });
     const agent = h.createAgent();
-    const prompt = buildSystemPrompt(agent, h.channel, {
-      ...defaultSettings,
+    const thread = h.board.getThread(agent.threadId)!;
+    const prompt = buildSystemPrompt(agent, thread, h.channel, {
+      ...h.board.getSettings(),
       defaultModel: 'opus-x',
       defaultEffort: 'high',
       codingModel: 'sonnet-y',
@@ -815,9 +827,8 @@ describe('Stop with no step to interrupt', () => {
 describe('the default model and effort', () => {
   it('starts an Agent created with nothing chosen on opus at xhigh effort', async () => {
     const h = setup();
-    const choice = resolveAgentChoice({}, null, h.board.getSettings());
-    const agent = h.board.createAgent({ name: 'ada', channelId: h.channel.id, projectFolder: h.folder, ...choice });
-    h.say(agent, 'hello');
+    const choice = resolveAgentChoice({}, h.board.getSettings());
+    const { agent } = h.board.createAgentThread({ channelId: h.channel.id, markdown: 'hello', folder: h.folder, ...choice });
     await until(() => h.replies(agent).length === 1, 'the reply');
 
     const [start] = h.starts();
@@ -995,19 +1006,20 @@ describe('Deliveries from elsewhere on the Board', () => {
   it("reach an Agent with a [Pressure Cooker] header that names the author and the thread", async () => {
     const h = setup();
     const ada = await startAndAnswer(h, 'hello', 'ada');
-    const bob = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null, effort: null });
+    const bob = h.createAgent('bob');
 
-    h.board.postMessage({ threadId: ada.homeThreadId, author: { kind: 'agent', agentId: bob.id }, body: { kind: 'text', markdown: 'can you review my PR?' } });
+    h.board.postMessage({ threadId: ada.threadId, author: { kind: 'agent', agentId: bob.id }, body: { kind: 'text', markdown: 'can you review my PR?' } });
     await until(() => h.replies(ada).length === 2, 'the answer to bob');
 
     const reply = h.replies(ada)[1] ?? '';
-    expect(reply).toContain('[Pressure Cooker] bob (an Agent) wrote in the thread');
+    const bobThread = h.board.getThread(bob.threadId);
+    expect(reply).toContain(`[Pressure Cooker] @bob of the thread "${bobThread?.title}" (id ${bob.threadId}) wrote in the thread`);
     expect(reply).toContain('can you review my PR?');
     expect(reply).toContain('janko `reply` tool');
-    expect(reply).toContain(ada.homeThreadId);
+    expect(reply).toContain(ada.threadId);
   });
 
-  it("pass the Owner's own words in the Agent's Home thread through untouched", async () => {
+  it("pass the Owner's own words in the Agent's Thread through untouched", async () => {
     const h = setup();
     const agent = h.createAgent();
     h.say(agent, '/grill-with-docs build me a thing');
@@ -1452,5 +1464,65 @@ describe('cleanClaudeEnv', () => {
       ELECTRON_RUN_AS_NODE: '1',
     });
     expect(cleaned).toEqual({ PATH: '/bin', HOME: '/home/o', CLAUDE_CONFIG_DIR: '/owner' });
+  });
+});
+
+describe('an Agent started in a Note', () => {
+  it("reads the Note's earlier Messages as a transcript before the Owner's start Message", async () => {
+    const h = setup();
+    const guest = h.board.registerGuest('visitor');
+    const note = h.board.createThread({ channelId: h.channel.id, author: { kind: 'owner' }, markdown: 'The login page is slow' });
+    h.board.postMessage({ threadId: note.id, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'I see it too' } });
+    h.board.postMessage({ threadId: note.id, author: { kind: 'app' }, body: { kind: 'notice', text: 'A notice is not a Message' } });
+
+    const { agent } = h.board.startAgentInNote({ threadId: note.id, markdown: '@janko look into it', folder: h.folder, model: null, effort: null });
+    await until(() => h.replies(agent).length === 1, 'the answer to the start Message');
+
+    expect(h.replies(agent)).toEqual([
+      'ok: Earlier in this Thread:\nthe Owner: The login page is slow\nvisitor (a Guest): I see it too\n\n@janko look into it',
+    ]);
+    expect(deliveryStates(h, agent)).toEqual(['sent']);
+  });
+
+  it('gives a later Owner reply as written, with no transcript', async () => {
+    const h = setup();
+    const note = h.board.createThread({ channelId: h.channel.id, author: { kind: 'owner' }, markdown: 'An idea' });
+    const { agent } = h.board.startAgentInNote({ threadId: note.id, markdown: '@janko go', folder: h.folder, model: null, effort: null });
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the first answer');
+
+    h.say(agent, 'and then?');
+    await until(() => h.replies(agent).length === 2, 'the second answer');
+    expect(h.replies(agent)[1]).toBe('ok: and then?');
+  });
+});
+
+describe('a Fresh session', () => {
+  it("drops the old process's output and sends the next Owner reply to the new Agent", async () => {
+    const h = setup();
+    const old = h.createAgent('ada');
+    h.say(old, '[tool 1200] a long step');
+    await until(() => homeMessages(h, old).some((m) => m.body.kind === 'tool'), 'the old Agent to be mid-turn');
+    const [{ pid: oldPid }] = h.starts() as [LogEntry];
+
+    // What POST /api/threads/:id/fresh-session does: stop the process through the engine, then replace the Agent.
+    h.engine.end(old.id);
+    const { agent } = h.board.startFreshSession(old.threadId);
+    await until(() => !isAlive(oldPid), 'the old process to be gone');
+    const messagesAtSwitch = h.board.listMessages(old.threadId).length;
+
+    // The old step would have finished and replied by now.
+    await pause(1500);
+    const late = h.board.listMessages(old.threadId).slice(messagesAtSwitch);
+    expect(late).toEqual([]);
+    expect(h.replies(old)).toEqual([]);
+
+    h.say(agent, 'are you there?');
+    await until(() => h.replies(agent).length === 1, 'the new Agent to answer');
+    expect(h.replies(agent)).toEqual(['ok: are you there?']);
+    expect(h.starts()).toHaveLength(2);
+    expect(h.starts()[1]?.pid).not.toBe(oldPid);
+    expect(h.starts()[1]?.argv).not.toContain('--resume');
+    expect(h.status(old)).toBe('ended');
+    expect(h.board.getThread(old.threadId)).toMatchObject({ kind: 'agent', agentId: agent.id });
   });
 });
