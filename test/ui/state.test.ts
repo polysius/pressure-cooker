@@ -1,10 +1,10 @@
 // The UI store's reducer, which is plain data in and out.
 import { describe, expect, it } from 'vitest';
-import type { AgentId, LoggedEvent, Seq, Settings } from '../../src/core/model';
+import { defaultSettings, type AgentId, type LoggedEvent, type Seq, type Settings } from '../../src/core/model';
 import type { Snapshot } from '../../src/ui/board/api';
 import { initialState, reducer, type BoardState } from '../../src/ui/board/state';
 
-const settings: Settings = { loopLimit: 20, idleTimeoutMinutes: 30 };
+const settings: Settings = defaultSettings;
 const ada = 'ag_ada' as AgentId;
 
 function snapshot(heldDeliveries: Record<string, number>): Snapshot {

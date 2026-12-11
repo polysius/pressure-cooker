@@ -1,10 +1,10 @@
 // The runner of one Agent: the one claude process it may have, what that process is doing, and how its
-// output and the Board's Deliveries flow into each other. The Board keeps the Agent's status, session and model.
+// output and the Board's Deliveries flow into each other. The Board keeps the Agent's status, session, model and effort.
 // The runner owns only the process and its timers.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Board, PendingDelivery } from '../core/board';
-import type { Agent, AgentId, AgentStatus, Author, MessageId } from '../core/model';
+import type { Agent, AgentId, AgentStatus, Author, Effort, MessageId } from '../core/model';
 import { ClaudeProcess, cleanClaudeEnv, type ClaudeCommand, type ExitInfo } from './claude-process';
 import { deliveryText } from './delivery-text';
 import { streamJsonArgs, type ClaudeOutput } from './protocol';
@@ -61,8 +61,9 @@ type Turn =
 interface Running {
   kind: 'running';
   process: ClaudeProcess;
-  /** The model the process was started with. */
+  /** The model and effort the process was started with. */
   model: string | null;
+  effort: Effort | null;
   turn: Turn;
   /**
    * True while the session is new and no turn has ended on it. Claude saves a session only once a turn ends,
@@ -77,6 +78,11 @@ interface Running {
 }
 
 type Phase = { kind: 'none' } | Running | { kind: 'stopping'; process: ClaudeProcess };
+
+/** Claude Code takes its model and effort at start, so a different pair on the Agent needs a new process. */
+function startedWithOtherChoice(phase: Running, agent: Agent): boolean {
+  return phase.model !== agent.model || phase.effort !== agent.effort;
+}
 
 function turnTimer(turn: Turn): Timer | null {
   switch (turn.kind) {
@@ -133,8 +139,8 @@ export class AgentRunner {
     const phase = this.phase.kind === 'none' ? this.start(agent) : this.phase;
     if (phase === null || phase.kind !== 'running') return;
 
-    if (phase.model !== agent.model) {
-      // The new model applies at the next Message: restart when idle, and hold Messages until the turn ends.
+    if (startedWithOtherChoice(phase, agent)) {
+      // The new model or effort applies at the next Message: restart when idle, and hold Messages until the turn ends.
       if (phase.turn.kind === 'between') this.stopProcess(phase);
       return;
     }
@@ -173,11 +179,12 @@ export class AgentRunner {
     this.board.endAgent(this.agentId);
   }
 
-  /** A model change applies at the next Message, so an idle process stops now. A busy one stops when its turn ends. */
-  recycleIfModelChanged(): void {
+  /** A model or effort change applies at the next Message, so an idle process stops now. A busy one stops when its turn ends. */
+  recycleIfChoiceChanged(): void {
     const phase = this.phase;
     if (this.closed || phase.kind !== 'running' || phase.turn.kind !== 'between') return;
-    if (phase.model !== this.board.getAgent(this.agentId)?.model) this.stopProcess(phase);
+    const agent = this.board.getAgent(this.agentId);
+    if (agent && startedWithOtherChoice(phase, agent)) this.stopProcess(phase);
   }
 
   /** Kills the process and leaves a Working Agent Idle. Resolves once the process is gone. */
@@ -219,6 +226,7 @@ export class AgentRunner {
       '--mcp-config',
       this.writeMcpConfig(agent),
       ...(agent.model ? ['--model', agent.model] : []),
+      ...(agent.effort ? ['--effort', agent.effort] : []),
       ...(agent.sessionId ? ['--resume', agent.sessionId] : []),
     ];
     const child: ClaudeProcess = new ClaudeProcess({
@@ -233,6 +241,7 @@ export class AgentRunner {
       kind: 'running',
       process: child,
       model: agent.model,
+      effort: agent.effort,
       turn: { kind: 'between', idleTimer: null },
       unacknowledged: [],
       sessionUnsaved: agent.sessionId === null,
@@ -403,7 +412,7 @@ export class AgentRunner {
     const idleTimer = setTimeout(() => this.onIdleTimeout(phase), this.idleTimeoutMs());
     this.setTurn(phase, { kind: 'between', idleTimer });
     this.setStatus('idle');
-    this.recycleIfModelChanged();
+    this.recycleIfChoiceChanged();
     this.deliverPending();
   }
 

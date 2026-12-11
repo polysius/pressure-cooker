@@ -44,7 +44,7 @@ describe('decideDelivery (pure)', () => {
     channelId: 'ch_1' as never,
     homeThreadId: 'th_home' as ThreadId,
     projectFolder: '.',
-    model: null,
+    model: null, effort: null,
     sessionId: null,
     status,
     handedOffFrom: null,
@@ -105,7 +105,7 @@ describe('decideDelivery (pure)', () => {
 describe('Deliveries recorded by the Board', () => {
   it('records a pending Delivery for an Owner reply in a Home thread', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const message = board.postMessage({ threadId: agent.homeThreadId, author: owner, body: text('hello') });
 
     expect(board.listDeliveries(agent.id)).toEqual([{ agentId: agent.id, messageId: message.id, state: 'pending' }]);
@@ -114,7 +114,7 @@ describe('Deliveries recorded by the Board', () => {
 
   it('delivers nothing in a plain Thread', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'plain' });
     board.postMessage({ threadId: thread.id, author: agentAuthor(agent.id), body: text('x') });
     expect(board.listDeliveries(agent.id)).toEqual([]);
@@ -122,7 +122,7 @@ describe('Deliveries recorded by the Board', () => {
 
   it('does not deliver an Agent its own Messages, tool calls or notes', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const me = agentAuthor(agent.id);
     board.postMessage({ threadId: agent.homeThreadId, author: me, body: text('thinking out loud') });
     board.postMessage({ threadId: agent.homeThreadId, author: me, body: { kind: 'tool', toolUseId: 't', name: 'Read', input: {}, output: null, isError: false } });
@@ -132,8 +132,8 @@ describe('Deliveries recorded by the Board', () => {
 
   it('delivers another Agent\'s and a Guest\'s Messages to a Home thread', () => {
     const { board, channel } = newBoardWithChannel();
-    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
-    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null });
+    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const guest = board.registerGuest('g');
     board.postMessage({ threadId: ada.homeThreadId, author: agentAuthor(bob.id), body: text('from bob') });
     board.postMessage({ threadId: ada.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: text('from guest') });
@@ -142,8 +142,8 @@ describe('Deliveries recorded by the Board', () => {
 
   it('wakes an Ended Agent only for the Owner', () => {
     const { board, channel } = newBoardWithChannel();
-    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
-    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null });
+    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     board.setAgentStatus(ada.id, 'ended');
 
     board.postMessage({ threadId: ada.homeThreadId, author: agentAuthor(bob.id), body: text('are you there?') });
@@ -155,7 +155,7 @@ describe('Deliveries recorded by the Board', () => {
 
   it('marks Deliveries sent so they are no longer pending', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const one = board.postMessage({ threadId: agent.homeThreadId, author: owner, body: text('one') });
     const two = board.postMessage({ threadId: agent.homeThreadId, author: owner, body: text('two') });
 
@@ -167,7 +167,7 @@ describe('Deliveries recorded by the Board', () => {
 
   it('returns pending Deliveries in the order they were recorded', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const ids = ['a', 'b', 'c'].map((t) => board.postMessage({ threadId: agent.homeThreadId, author: owner, body: text(t) }).id);
     expect(board.pendingDeliveries(agent.id).map((p) => p.message.id)).toEqual(ids);
   });
@@ -177,8 +177,8 @@ describe('loop guard', () => {
   function setup(loopLimit: number) {
     const { board, channel } = newBoardWithChannel();
     board.updateSettings({ loopLimit });
-    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
-    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null });
+    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const fromBob = (markdown: string) =>
       board.postMessage({ threadId: ada.homeThreadId, author: agentAuthor(bob.id), body: text(markdown) });
     return { board, ada, bob, fromBob };
@@ -268,8 +268,8 @@ describe('Task thread Deliveries', () => {
     const board = openBoard(file);
     open.push({ board, folder });
     const channel = board.createChannel({ name: 'build' });
-    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null });
-    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null });
+    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null, effort: null });
     const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'Do the thing' });
     const setTask = (state: string, claimedBy: AgentId | null) => {
       const raw = new DatabaseSync(file);

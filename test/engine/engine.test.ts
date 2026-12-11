@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveAgentChoice } from '../../src/core/agent-choice';
 import { openBoard, type Board } from '../../src/core/board';
 import type { Agent, AgentStatus, Channel, Message } from '../../src/core/model';
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
@@ -100,7 +101,7 @@ function setup(options: SetupOptions = {}): Harness {
     folder,
     dataDir,
     createAgent(name = 'ada', brief) {
-      const agent = board.createAgent({ name, channelId: channel.id, projectFolder: folder, model: null });
+      const agent = board.createAgent({ name, channelId: channel.id, projectFolder: folder, model: null, effort: null });
       if (brief !== undefined) say(agent, brief);
       return agent;
     },
@@ -230,7 +231,7 @@ describe('starting an Agent', () => {
       name: 'lost',
       channelId: h.channel.id,
       projectFolder: path.join(h.folder, 'not-there'),
-      model: null,
+      model: null, effort: null,
     });
     h.say(agent, 'hello');
     await until(() => notes(h, agent).length === 1, 'a note');
@@ -484,7 +485,7 @@ describe('End and waking', () => {
     expect(h.status(agent)).toBe('ended');
 
     const guest = h.board.registerGuest('visitor');
-    const other = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null });
+    const other = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null, effort: null });
     h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: { kind: 'text', markdown: 'psst' } });
     h.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'agent', agentId: other.id }, body: { kind: 'text', markdown: 'hey' } });
     await pause(300);
@@ -551,7 +552,7 @@ describe('End and waking', () => {
   it('tells an Agent started on a Task which Task it holds', () => {
     const h = setup({ start: false });
     const task = h.board.createTask({ channelId: h.channel.id, author: { kind: 'owner' }, title: 'Fix it', markdown: 'Fix it' });
-    const agent = h.board.createAgent({ name: 'ada', channelId: h.channel.id, projectFolder: h.folder, model: null, startedOnTask: task.id });
+    const agent = h.board.createAgent({ name: 'ada', channelId: h.channel.id, projectFolder: h.folder, model: null, effort: null, startedOnTask: task.id });
     const prompt = buildSystemPrompt(agent, h.channel);
     expect(prompt).toContain(`thread ${task.id}`);
     expect(prompt).toContain('complete_task');
@@ -572,6 +573,45 @@ describe('End and waking', () => {
   });
 });
 
+describe('the default model and effort', () => {
+  it('starts an Agent created with nothing chosen on opus at xhigh effort', async () => {
+    const h = setup();
+    const choice = resolveAgentChoice({}, null, h.board.getSettings());
+    const agent = h.board.createAgent({ name: 'ada', channelId: h.channel.id, projectFolder: h.folder, ...choice });
+    h.say(agent, 'hello');
+    await until(() => h.replies(agent).length === 1, 'the reply');
+
+    const [start] = h.starts();
+    expect(flagValue(start?.argv, '--model')).toBe('opus');
+    expect(flagValue(start?.argv, '--effort')).toBe('xhigh');
+  });
+
+  it('leaves out --effort for an Agent on the Claude Code default', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    expect(h.starts()[0]?.argv).not.toContain('--effort');
+    expect(h.board.getAgent(agent.id)?.effort).toBeNull();
+  });
+});
+
+describe('changing the effort', () => {
+  it('restarts an idle process, and the next Message resumes the same session with the new --effort', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.board.setAgentChoice(agent.id, { effort: 'max' });
+    await until(() => !isAlive(pid), 'the idle process to stop');
+
+    h.say(agent, 'again');
+    await until(() => h.replies(agent).length === 2, 'the second answer');
+    const second = h.starts()[1];
+    expect(flagValue(second?.argv, '--effort')).toBe('max');
+    expect(flagValue(second?.argv, '--resume')).toBe(sessionId);
+  });
+});
+
 describe('changing the model', () => {
   it('restarts an idle process now, and the next Message resumes the session on the new model', async () => {
     const h = setup();
@@ -579,7 +619,7 @@ describe('changing the model', () => {
     const sessionId = h.board.getAgent(agent.id)?.sessionId;
     const [{ pid }] = h.starts() as [LogEntry];
 
-    h.board.setAgentModel(agent.id, 'new-model');
+    h.board.setAgentChoice(agent.id, { model: 'new-model' });
     await until(() => !isAlive(pid), 'the idle process to stop');
 
     h.say(agent, 'again');
@@ -596,7 +636,7 @@ describe('changing the model', () => {
     await until(() => h.status(agent) === 'working' && h.starts().length === 1, 'Working');
     const [{ pid }] = h.starts() as [LogEntry];
 
-    h.board.setAgentModel(agent.id, 'new-model');
+    h.board.setAgentChoice(agent.id, { model: 'new-model' });
     await until(() => h.replies(agent).length === 1, 'the turn to finish');
     await until(() => !isAlive(pid), 'the process to stop after its turn');
     expect(h.status(agent)).toBe('idle');
@@ -716,7 +756,7 @@ describe('Deliveries from elsewhere on the Board', () => {
   it("reach an Agent with a [Janko] header that names the author and the thread", async () => {
     const h = setup();
     const ada = await startAndAnswer(h, 'hello', 'ada');
-    const bob = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null });
+    const bob = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null, effort: null });
 
     h.board.postMessage({ threadId: ada.homeThreadId, author: { kind: 'agent', agentId: bob.id }, body: { kind: 'text', markdown: 'can you review my PR?' } });
     await until(() => h.replies(ada).length === 2, 'the answer to bob');

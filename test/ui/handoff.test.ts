@@ -33,8 +33,8 @@ describe('handOffTarget', () => {
 
 describe('composeBrief', () => {
   it('puts the Starter command on top, and leaves a brief without a Starter alone', () => {
-    expect(composeBrief({ command: '/pstack:poteto-mode', model: null }, 'Do it')).toBe('/pstack:poteto-mode\n\nDo it');
-    expect(composeBrief({ command: '/grill-with-docs', model: null }, '')).toBe('/grill-with-docs');
+    expect(composeBrief({ command: '/pstack:poteto-mode', model: null, effort: null }, 'Do it')).toBe('/pstack:poteto-mode\n\nDo it');
+    expect(composeBrief({ command: '/grill-with-docs', model: null, effort: null }, '')).toBe('/grill-with-docs');
     expect(composeBrief(null, 'Do it')).toBe('Do it');
   });
 });

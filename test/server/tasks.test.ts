@@ -34,7 +34,7 @@ async function call(method: string, route: string, body?: unknown, as?: string) 
   return { status: response.status, json: (await response.json()) as any };
 }
 
-const newAgent = (name: string): Agent => board.createAgent({ name, channelId: channel.id, projectFolder: folder, model: null });
+const newAgent = (name: string): Agent => board.createAgent({ name, channelId: channel.id, projectFolder: folder, model: null, effort: null });
 
 async function createTask(title: string, extra: Record<string, unknown> = {}) {
   const { status, json } = await call('POST', '/api/tasks', { channelId: channel.id, title, ...extra });

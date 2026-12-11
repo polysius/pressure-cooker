@@ -4,6 +4,7 @@ import {
   agentIdSchema,
   authorSchema,
   channelIdSchema,
+  effortSchema,
   guestIdSchema,
   labelsSchema,
   messageBodySchema,
@@ -157,6 +158,7 @@ function agentStatusFromRow(row: Row): AgentStatus {
 export function agentFromRow(row: Row): Agent {
   const handedOffFrom = textOrNull(row, 'handed_off_from');
   const startedOnTask = textOrNull(row, 'started_on_task');
+  const effort = textOrNull(row, 'effort');
   return {
     id: agentIdSchema.parse(text(row, 'id')),
     name: text(row, 'name'),
@@ -164,6 +166,7 @@ export function agentFromRow(row: Row): Agent {
     homeThreadId: threadIdSchema.parse(text(row, 'home_thread_id')),
     projectFolder: text(row, 'project_folder'),
     model: textOrNull(row, 'model'),
+    effort: effort === null ? null : effortSchema.parse(effort),
     sessionId: textOrNull(row, 'session_id'),
     status: agentStatusFromRow(row),
     handedOffFrom: handedOffFrom === null ? null : agentIdSchema.parse(handedOffFrom),

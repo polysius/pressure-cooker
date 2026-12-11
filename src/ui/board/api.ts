@@ -4,6 +4,7 @@ import type {
   AgentId,
   Channel,
   ChannelId,
+  Effort,
   Guest,
   Labels,
   Message,
@@ -61,7 +62,9 @@ export interface AgentInput {
   channelId: ChannelId;
   projectFolder?: string;
   brief: string;
-  model?: string;
+  /** Null is Claude Code's default. Left out, the server picks the Starter's value, then the Board's default. */
+  model?: string | null;
+  effort?: Effort | null;
   /** Start the Agent on this Task: it claims the Task before it gets the brief. */
   startedOnTask?: ThreadId;
   /** Hand off: the finished Agent this one continues from. */
@@ -111,7 +114,9 @@ export const api = {
   makeTask: (threadId: ThreadId) => request<ThreadWithMessages>('POST', `/api/threads/${threadId}/task`, {}),
   taskAction: (taskId: ThreadId, action: OwnerTaskAction) => request<Thread>('POST', `/api/tasks/${taskId}/${action}`, {}),
   setAssignee: (taskId: ThreadId, assignee: AgentId | null) => request<Thread>('PATCH', `/api/tasks/${taskId}`, { assignee }),
-  setAgentModel: (id: AgentId, model: string | null) => request<Agent>('PATCH', `/api/agents/${id}`, { model }),
+  setAgentChoice: (id: AgentId, choice: { model: string | null; effort: Effort | null }) =>
+    request<Agent>('PATCH', `/api/agents/${id}`, choice),
+  updateSettings: (patch: Partial<Settings>) => request<Settings>('PATCH', '/api/settings', patch),
 };
 
 export function describeError(error: unknown): string {
