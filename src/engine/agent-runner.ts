@@ -1,13 +1,14 @@
-// The runner of one Agent: the one claude process it may have, what that process is doing, and how its
-// output and the Board's Deliveries flow into each other. The Board keeps the Agent's status, session, model and effort.
-// The runner owns only the process and its timers.
+// The runner of one Agent: the one claude process it may have, and how its output and the Board's Deliveries flow
+// into each other. The runner keeps independent facts about the process, and the Agent's status is a pure function
+// of them (`agentStatus`), so no two transitions can contradict each other. The Board keeps the Agent's status,
+// session, model and effort. The runner owns only the process, the facts and their timers.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Board, PendingDelivery } from '../core/board';
 import type { Agent, AgentId, AgentStatus, Author, Effort, MessageId } from '../core/model';
 import { ClaudeProcess, cleanClaudeEnv, type ClaudeCommand, type ExitInfo } from './claude-process';
 import { deliveryText } from './delivery-text';
-import { streamJsonArgs, type ClaudeOutput } from './protocol';
+import { echoMatches, streamJsonArgs, type ClaudeOutput } from './protocol';
 import { buildSystemPrompt } from './system-prompt';
 
 /** How the Janko MCP server is started for each Agent, as an entry in its `--mcp-config` file. */
@@ -33,8 +34,9 @@ export interface Timing {
   /** Overrides `settings.idleTimeoutMinutes`. For tests. */
   idleTimeoutMs: number | null;
   /**
-   * How long to wait for a new turn that claude owes us: after a turn ends with Deliveries it has not read, they are
-   * written again; after the last background task finishes, the Agent goes Idle.
+   * How long to wait for a turn that claude owes us. Deliveries it has not read when this runs out are written
+   * again, once, and then given up on. After the last background task finishes, a wake turn that does not come in
+   * this time is given up on. Neither wait counts while a turn runs.
    */
   redeliverMs: number;
   /** How long an interrupt may take before the process is killed instead. */
@@ -46,26 +48,73 @@ type Timer = ReturnType<typeof setTimeout>;
 /** What a tool line shows when its process ended before the tool's result came. */
 export const TOOL_STOPPED_OUTPUT = 'Stopped before it finished.';
 
+/** A Delivery written to the process that claude has not echoed yet. */
+export interface UnreadDelivery {
+  messageId: MessageId;
+  /** What was written. claude echoes the same text when it reads the Message. */
+  text: string;
+  /** How many times it was written. It is re-sent once, so this is 1 or 2. */
+  writes: number;
+}
+
+/** How often a Delivery may be written. After the second write, claude most likely read it and its echo was not recognised. */
+const MAX_WRITES = 2;
+
+/** Independent facts about a running process. Each changes on its own event, and the status follows from them. */
+export interface Facts {
+  /** From a turn's start to its end. */
+  turnInFlight: boolean;
+  /** Written, not yet echoed, in write order. They stay `pending` on the Board until claude echoes them. */
+  unread: UnreadDelivery[];
+  /** Ids from the latest `background_tasks_changed`. They die with the process. */
+  backgroundTasks: string[];
+  /** The list went from tasks to none, so claude starts a turn of its own. Cleared by the next turn start. */
+  wakeExpected: boolean;
+  /** Stop sent an interrupt. Only the Messages unread at that moment are dropped if it comes to a kill. */
+  stopping: { graceTimer: Timer; dropOnKill: MessageId[] } | null;
+  /** The model or effort changed. At the next Idle moment the process is replaced if they still differ from its own. */
+  recycleWanted: boolean;
+}
+
+function newFacts(): Facts {
+  return { turnInFlight: false, unread: [], backgroundTasks: [], wakeExpected: false, stopping: null, recycleWanted: false };
+}
+
+/** Idle is the absence of everything that keeps an Agent busy, so every busy thing is listed here and nowhere else. */
+export function agentStatus(facts: Facts | null): AgentStatus {
+  if (facts === null) return 'idle'; // no process is running
+  const busy =
+    facts.turnInFlight ||
+    facts.unread.length > 0 ||
+    facts.backgroundTasks.length > 0 ||
+    facts.wakeExpected ||
+    facts.stopping !== null;
+  return busy ? 'working' : 'idle';
+}
+
+export type StopDecision = 'nothing' | 'interrupt' | 'kill';
+
 /**
- * What a live process is doing. The Agent is Idle only in `between`, which needs a turn that has ended,
- * no written Delivery that claude has not yet read, and no background task running.
- * - between: no turn in flight. The idle timer runs.
- * - in-flight: a turn is running, or a Delivery was just written and its turn has not started yet.
- * - awaiting-turn: a turn ended but claude has not read everything written. The next Delivery may start a turn
- *   of its own, so the Agent stays Working. If none starts in time, claude dropped them and they are written again.
- * - backgrounded: the turn ended while background subagents run. The Agent stays Working and no idle timer runs,
- *   because stopping the process would kill the subagents. A Delivery written now starts a turn as usual.
- * - waking: the last background task finished. claude starts a turn by itself to read the result, so the Agent
- *   stays Working. If none starts in time, it goes Idle.
- * - interrupting: Stop was pressed. We wait for the turn to end.
+ * Stop always ends with the Agent Idle and nothing running until the next Message. A lone step is interrupted and
+ * the process survives. Anything else outlives an interrupt (background tasks, a Message claude would run next, a
+ * wake turn) or has no step to interrupt (a process that has not started its turn), so the process is killed.
  */
-type Turn =
-  | { kind: 'between'; idleTimer: Timer | null }
-  | { kind: 'in-flight' }
-  | { kind: 'awaiting-turn'; timer: Timer }
-  | { kind: 'backgrounded' }
-  | { kind: 'waking'; timer: Timer }
-  | { kind: 'interrupting'; timer: Timer };
+export function decideStop(facts: Facts | null): StopDecision {
+  if (facts === null || facts.stopping !== null || agentStatus(facts) === 'idle') return 'nothing';
+  const onlyAStep = facts.turnInFlight && facts.unread.length === 0 && facts.backgroundTasks.length === 0 && !facts.wakeExpected;
+  return onlyAStep ? 'interrupt' : 'kill';
+}
+
+/** The note Stop posts after killing the process. */
+export function stopNote(hadBackgroundTasks: boolean, droppedCount: number): string {
+  const tasks = hadBackgroundTasks ? ' Its background tasks were stopped too.' : '';
+  if (droppedCount === 0) return `Stopped.${tasks}`;
+  const unread =
+    droppedCount === 1
+      ? '1 Message it had not read yet was not delivered. Send it again if you still want it.'
+      : `${droppedCount} Messages it had not read yet were not delivered. Send them again if you still want them.`;
+  return `Stopped.${tasks} ${unread}`;
+}
 
 interface Running {
   kind: 'running';
@@ -73,40 +122,47 @@ interface Running {
   /** The model and effort the process was started with. */
   model: string | null;
   effort: Effort | null;
-  turn: Turn;
+  facts: Facts;
+  /**
+   * Texts of Deliveries written twice whose first echo has come, so one more echo of each is on its way. Such an
+   * echo is consumed before any unread Delivery is matched, so it cannot mark a new Message with the same text as read.
+   */
+  expectedDuplicateEchoes: string[];
+  /** Whether claude has echoed a Message since the current turn started. A turn that never does was not caused by stdin: it is the wake. */
+  turnHadInput: boolean;
+  /**
+   * Whether this process has started a turn yet. A cold start can take longer than the redeliver wait (about 8 s in
+   * ADR 0002), so a Message written before then is not given up on: the first turn is the one that reads it.
+   */
+  ready: boolean;
   /**
    * True while the session is new and no turn has ended on it. Claude saves a session only once a turn ends,
    * so `--resume` of one that never did fails.
    */
   sessionUnsaved: boolean;
-  /**
-   * Deliveries written to the process that claude has not echoed yet, oldest first. They stay `pending` on the
-   * Board until claude echoes them, so a process that dies with some of them unread loses nothing.
-   */
-  unacknowledged: MessageId[];
-  /** How many background tasks the process reported running last. They die with the process. */
-  backgroundTasks: number;
+  /** Runs only while the Agent is Idle. When it fires, the process stops. */
+  idleTimer: Timer | null;
+  /** Runs while Deliveries are unread and no turn runs. When it fires, claude may have dropped them: they are written again, or given up on after a second write. */
+  redeliverTimer: Timer | null;
+  /** Runs from a turn's end while a wake is expected, and never while a turn runs. When it fires, claude absorbed the wake into an earlier turn. */
+  wakeTimer: Timer | null;
 }
 
-type Phase = { kind: 'none' } | Running | { kind: 'stopping'; process: ClaudeProcess };
+type StopReason = 'stop' | 'end' | 'shutdown' | 'recycle';
+
+type Phase = { kind: 'none' } | Running | { kind: 'stopping'; process: ClaudeProcess; why: StopReason };
 
 /** Claude Code takes its model and effort at start, so a different pair on the Agent needs a new process. */
 function startedWithOtherChoice(phase: Running, agent: Agent): boolean {
   return phase.model !== agent.model || phase.effort !== agent.effort;
 }
 
-function turnTimer(turn: Turn): Timer | null {
-  switch (turn.kind) {
-    case 'between':
-      return turn.idleTimer;
-    case 'in-flight':
-    case 'backgrounded':
-      return null;
-    case 'awaiting-turn':
-    case 'waking':
-    case 'interrupting':
-      return turn.timer;
-  }
+function clearTimers(phase: Running): void {
+  clearTimeout(phase.facts.stopping?.graceTimer);
+  clearTimeout(phase.idleTimer ?? undefined);
+  clearTimeout(phase.redeliverTimer ?? undefined);
+  clearTimeout(phase.wakeTimer ?? undefined);
+  phase.idleTimer = phase.redeliverTimer = phase.wakeTimer = null;
 }
 
 /** The tail of a process's stderr as a Markdown code block, or nothing when it wrote none. */
@@ -139,7 +195,10 @@ export class AgentRunner {
 
   // ---- what the engine asks for ----
 
-  /** Writes every pending Delivery claude has not been given yet, starting or resuming the process first if needed. */
+  /**
+   * Writes every pending Delivery claude has not been given yet, starting or resuming the process first if needed.
+   * Nothing waits for a turn, a background task or a model change. Only a process that is being killed is waited for.
+   */
   deliverPending(): void {
     if (this.closed) return;
     const agent = this.board.getAgent(this.agentId);
@@ -149,16 +208,15 @@ export class AgentRunner {
 
     // A process that is being killed reports its exit, and that starts the next one.
     if (this.phase.kind === 'stopping') return;
+    // During Stop's interrupt, a new Message waits: written now, it would be unread when the turn ends and force a kill.
+    if (this.phase.kind === 'running' && this.phase.facts.stopping !== null) return;
     const phase = this.phase.kind === 'none' ? this.start(agent) : this.phase;
     if (phase === null || phase.kind !== 'running') return;
-
-    if (startedWithOtherChoice(phase, agent)) {
-      // The new model or effort applies at the next Message: restart when idle, and hold Messages until the turn ends.
-      if (phase.turn.kind === 'between') this.stopProcess(phase);
-      return;
-    }
-    if (phase.turn.kind === 'interrupting') return;
     this.write(phase, agent, pending);
+  }
+
+  private pendingMessageIds(): MessageId[] {
+    return this.board.pendingDeliveries(this.agentId).map((pending) => pending.message.id);
   }
 
   /** The Agent is Ended: whatever is waiting for it now does not wake it. */
@@ -166,41 +224,65 @@ export class AgentRunner {
     this.unreadAtEnd = new Set(this.board.pendingDeliveries(this.agentId).map((p) => p.message.id));
   }
 
-  /** Stop: ends the current step and leaves the process alive. */
+  /** Stop: see `decideStop`. A second Stop, or one on an Idle Agent, does nothing. */
   stop(): void {
     const phase = this.phase;
     if (phase.kind !== 'running') return;
-    switch (phase.turn.kind) {
-      case 'in-flight':
-        phase.process.interrupt();
-        this.setTurn(phase, { kind: 'interrupting', timer: setTimeout(() => this.interruptTimedOut(phase), this.timing.stopGraceMs) });
+    switch (decideStop(phase.facts)) {
+      case 'nothing':
         break;
-      case 'awaiting-turn':
-        // The turn already ended, so there is nothing to interrupt. A Message claude has not read is written
-        // again when the wait ends, and that starts a turn like any other Message.
-      case 'backgrounded':
-      case 'waking':
-        // Nothing is in flight to interrupt, and the background tasks are not a step of the Agent's own.
-      case 'between':
-      case 'interrupting':
+      case 'interrupt': {
+        const dropOnKill = this.pendingMessageIds();
+        phase.process.interrupt();
+        phase.facts.stopping = { graceTimer: setTimeout(() => this.stopKill(phase, dropOnKill), this.timing.stopGraceMs), dropOnKill };
+        this.factsChanged(phase);
+        break;
+      }
+      case 'kill':
+        this.stopKill(phase, this.pendingMessageIds());
         break;
     }
   }
 
-  /** End: kills the process, marks the Agent Ended and releases its Claims. */
+  /**
+   * Kills the process tree and gives up the Messages claude had not read, so nothing runs until the next Message.
+   * They are dropped rather than left pending because the next start would run them as if Stop had not been pressed.
+   */
+  private stopKill(phase: Running, unreadAtStop: readonly MessageId[]): void {
+    if (this.phase !== phase) return;
+    const agent = this.board.getAgent(this.agentId);
+    if (!agent) return;
+    const hadBackgroundTasks = phase.facts.backgroundTasks.length > 0;
+    this.killProcess(phase, 'stop');
+    this.completeStop(agent, hadBackgroundTasks, unreadAtStop);
+  }
+
+  /** What Stop leaves behind once its process is gone or going: nothing runs, and the Owner is told what was given up. */
+  private completeStop(agent: Agent, hadBackgroundTasks: boolean, unreadAtStop: readonly MessageId[]): void {
+    // Messages that arrived after Stop was pressed are the Owner's next instructions, so they are kept and sent.
+    const droppedCount = this.board.dropDeliveries(agent.id, unreadAtStop);
+    this.board.setAgentBackgroundTasks(agent.id, 0);
+    this.setStatus('idle');
+    this.postNote(agent, stopNote(hadBackgroundTasks, droppedCount));
+  }
+
+  /** End: kills the process, marks the Agent Ended and releases its Claims. Waiting Messages are kept. */
   end(): void {
     const phase = this.phase;
-    if (phase.kind === 'running') this.stopProcess(phase);
+    if (phase.kind === 'running') this.killProcess(phase, 'end');
     this.noteEnded();
     this.board.endAgent(this.agentId);
   }
 
-  /** A model or effort change applies at the next Message, so an idle process stops now. A busy one stops when its turn ends. */
-  recycleIfChoiceChanged(): void {
+  /** The new model or effort applies to the next process, which starts after the next Idle moment. */
+  noteChoiceChanged(): void {
     const phase = this.phase;
-    if (this.closed || phase.kind !== 'running' || phase.turn.kind !== 'between') return;
+    if (this.closed || phase.kind !== 'running') return;
     const agent = this.board.getAgent(this.agentId);
-    if (agent && startedWithOtherChoice(phase, agent)) this.stopProcess(phase);
+    if (!agent) return;
+    // Changing back to what the process runs with cancels the recycle.
+    phase.facts.recycleWanted = startedWithOtherChoice(phase, agent);
+    this.factsChanged(phase);
   }
 
   /** Kills the process and leaves a Working Agent Idle. Resolves once the process is gone. */
@@ -208,7 +290,7 @@ export class AgentRunner {
     this.closed = true;
     const phase = this.phase;
     if (phase.kind === 'running') {
-      clearTimeout(turnTimer(phase.turn) ?? undefined);
+      clearTimers(phase);
       phase.process.kill();
     }
     if (phase.kind !== 'none') await phase.process.exited;
@@ -259,10 +341,14 @@ export class AgentRunner {
       process: child,
       model: agent.model,
       effort: agent.effort,
-      turn: { kind: 'between', idleTimer: null },
-      unacknowledged: [],
-      backgroundTasks: 0,
+      facts: newFacts(),
+      expectedDuplicateEchoes: [],
+      turnHadInput: false,
       sessionUnsaved: agent.sessionId === null,
+      ready: false,
+      idleTimer: null,
+      redeliverTimer: null,
+      wakeTimer: null,
     };
     this.unreadAtEnd.clear();
     this.phase = running;
@@ -292,52 +378,34 @@ export class AgentRunner {
   /** Writes the Deliveries claude has not been given yet. They are marked `sent` only when claude echoes them. */
   private write(phase: Running, agent: Agent, pending: readonly PendingDelivery[]): void {
     const channel = this.board.getChannel(agent.channelId);
-    const alreadyWritten = new Set(phase.unacknowledged);
+    const alreadyWritten = new Set(phase.facts.unread.map((entry) => entry.messageId));
     let written = 0;
     for (const { message } of pending) {
       const thread = this.board.getThread(message.threadId);
       if (alreadyWritten.has(message.id) || !channel || !thread || message.body.kind !== 'text') continue;
-      phase.process.send(
-        deliveryText({
-          recipient: agent,
-          thread,
-          channel,
-          author: message.author,
-          authorName: this.nameOf(message.author),
-          markdown: message.body.markdown,
-        }),
-      );
-      phase.unacknowledged.push(message.id);
+      const text = deliveryText({
+        recipient: agent,
+        thread,
+        channel,
+        author: message.author,
+        authorName: this.nameOf(message.author),
+        markdown: message.body.markdown,
+      });
+      phase.process.send(text);
+      phase.facts.unread.push({ messageId: message.id, text, writes: 1 });
       written += 1;
     }
-    if (written > 0) this.noteWrite(phase);
+    if (written === 0) return;
+    // With no turn running, claude owes us one for what we wrote. A new Message may be the one that starts it, so it
+    // gets the whole wait again. If no turn ever comes, the wait ends in a re-send and then in giving up.
+    if (phase.ready && !phase.facts.turnInFlight) this.armRedeliverTimer(phase);
+    this.factsChanged(phase);
   }
 
   private nameOf(author: Author): string {
     if (author.kind === 'agent') return this.board.getAgent(author.agentId)?.name ?? 'an Agent';
     if (author.kind === 'guest') return this.board.getGuest(author.guestId)?.name ?? 'a Guest';
     return '';
-  }
-
-  private noteWrite(phase: Running): void {
-    switch (phase.turn.kind) {
-      case 'between':
-        this.setTurn(phase, { kind: 'in-flight' });
-        this.setStatus('working');
-        break;
-      case 'awaiting-turn':
-        // The new Message may start the turn we are waiting for, so give it the whole wait again.
-        this.setTurn(phase, this.awaitingTurn(phase));
-        break;
-      case 'backgrounded':
-      case 'waking':
-        // Already Working. The Message starts a turn, which its echo or init announces.
-        this.setTurn(phase, { kind: 'in-flight' });
-        break;
-      case 'in-flight':
-      case 'interrupting':
-        break;
-    }
   }
 
   // ---- process output ----
@@ -359,18 +427,11 @@ export class AgentRunner {
     switch (output.kind) {
       case 'turn-started':
         if (agent.sessionId !== output.sessionId) this.board.setAgentSession(agent.id, output.sessionId);
-        // A turn that Stop is waiting on is still that turn, so it keeps waiting.
-        if (phase.turn.kind !== 'interrupting') {
-          this.setTurn(phase, { kind: 'in-flight' });
-          this.setStatus('working');
-        }
+        this.onTurnStarted(phase);
         break;
-      case 'message-consumed': {
-        // claude echoes in the order it reads, so the echo acknowledges the oldest Delivery written.
-        const messageId = phase.unacknowledged.shift();
-        if (messageId !== undefined) this.board.markDeliveriesSent(agent.id, [messageId]);
+      case 'message-consumed':
+        this.onEcho(phase, agent, output.text);
         break;
-      }
       case 'text':
         this.board.postMessage({
           threadId: agent.homeThreadId,
@@ -403,7 +464,7 @@ export class AgentRunner {
         );
         break;
       case 'background-tasks':
-        this.onBackgroundTasks(phase, output.tasks.length);
+        this.onBackgroundTasks(phase, output.tasks.map((task) => task.id));
         break;
       case 'turn-ended':
         this.onTurnEnded(phase);
@@ -411,53 +472,133 @@ export class AgentRunner {
     }
   }
 
-  private onBackgroundTasks(phase: Running, count: number): void {
-    phase.backgroundTasks = count;
-    this.board.setAgentBackgroundTasks(this.agentId, count);
-    if (phase.turn.kind === 'backgrounded' && count === 0) {
-      // claude reads a finished task's result in a turn it starts itself, so the Agent stays Working until then.
-      this.setTurn(phase, { kind: 'waking', timer: setTimeout(() => this.wakeTimedOut(phase), this.timing.redeliverMs) });
-    } else if (phase.turn.kind === 'waking' && count > 0) {
-      this.setTurn(phase, { kind: 'backgrounded' });
-    }
+  private onTurnStarted(phase: Running): void {
+    phase.ready = true;
+    phase.facts.turnInFlight = true;
+    phase.turnHadInput = false;
+    // A turn that starts while Messages we wrote are unread is the turn that reads them, not the wake, which still
+    // follows. Clearing the wake here would flicker the Agent to Idle between the two. If claude folded the wake
+    // into that turn instead, the wake timer, which starts again when this turn ends, clears it.
+    if (phase.facts.unread.length === 0) phase.facts.wakeExpected = false;
+    // The wake cannot start while a turn runs, so a long turn must not use up its wait.
+    clearTimeout(phase.wakeTimer ?? undefined);
+    phase.wakeTimer = null;
+    clearTimeout(phase.redeliverTimer ?? undefined);
+    phase.redeliverTimer = null;
+    this.factsChanged(phase);
   }
 
-  private wakeTimedOut(phase: Running): void {
-    if (this.phase === phase && phase.turn.kind === 'waking') this.enterBetween(phase);
+  /**
+   * An echo marks sent the first unread Delivery with the same text. The second echo of a Delivery we wrote twice is
+   * expected and consumed first, so it does not mark the next Delivery with the same text, which claude has not read.
+   */
+  private onEcho(phase: Running, agent: Agent, text: string): void {
+    phase.turnHadInput = true;
+    const duplicate = phase.expectedDuplicateEchoes.findIndex((expected) => echoMatches(expected, text));
+    if (duplicate >= 0) {
+      phase.expectedDuplicateEchoes.splice(duplicate, 1);
+      return;
+    }
+    const index = phase.facts.unread.findIndex((entry) => echoMatches(entry.text, text));
+    if (index < 0) return;
+    const [entry] = phase.facts.unread.splice(index, 1);
+    if (entry) {
+      this.board.markDeliveriesSent(agent.id, [entry.messageId]);
+      if (entry.writes > 1) phase.expectedDuplicateEchoes.push(entry.text);
+    }
+    this.factsChanged(phase);
+  }
+
+  private onBackgroundTasks(phase: Running, taskIds: string[]): void {
+    const hadTasks = phase.facts.backgroundTasks.length > 0;
+    phase.facts.backgroundTasks = taskIds;
+    this.board.setAgentBackgroundTasks(this.agentId, taskIds.length);
+    // claude reads a finished task's result in a turn it starts itself, so the Agent stays Working until then.
+    if (hadTasks && taskIds.length === 0) {
+      phase.facts.wakeExpected = true;
+      this.armWakeTimer(phase);
+    }
+    this.factsChanged(phase);
   }
 
   private onTurnEnded(phase: Running): void {
-    const { kind } = phase.turn;
-    if (kind === 'between' || kind === 'awaiting-turn' || kind === 'backgrounded' || kind === 'waking') return;
+    const { facts } = phase;
+    facts.turnInFlight = false;
+    // The wake is the turn that read no Message. It has come, whichever turn started first.
+    if (!phase.turnHadInput) {
+      facts.wakeExpected = false;
+      clearTimeout(phase.wakeTimer ?? undefined);
+      phase.wakeTimer = null;
+    }
     if (this.board.getAgent(this.agentId)?.sessionId !== null) phase.sessionUnsaved = false;
-    // Idle needs every written Delivery to have been read. Otherwise claude may be about to start the turn that reads it.
-    if (phase.unacknowledged.length > 0) this.setTurn(phase, this.awaitingTurn(phase));
-    // Idle also needs the background tasks to be done: stopping the process would kill them, and the Owner would be told too early.
-    else if (phase.backgroundTasks > 0) this.setTurn(phase, { kind: 'backgrounded' });
-    else this.enterBetween(phase);
+    // Messages claude has not echoed may still start a turn of their own, so give it time to before writing them again.
+    if (facts.unread.length > 0) this.armRedeliverTimer(phase);
+    this.armWakeTimer(phase);
+    if (facts.stopping !== null) this.finishInterrupt(phase);
+    else this.factsChanged(phase);
   }
 
-  // ---- turn state ----
-
-  private awaitingTurn(phase: Running): Turn {
-    const timer = setTimeout(() => this.redeliverDropped(phase), this.timing.redeliverMs);
-    return { kind: 'awaiting-turn', timer };
+  /** The interrupted turn ended. If that left nothing else running, Stop is done with the process kept. */
+  private finishInterrupt(phase: Running): void {
+    const { stopping, ...rest } = phase.facts;
+    if (agentStatus({ ...rest, stopping: null }) === 'working') return this.stopKill(phase, stopping?.dropOnKill ?? []);
+    clearTimeout(stopping?.graceTimer);
+    phase.facts.stopping = null;
+    this.factsChanged(phase);
+    // Messages that arrived during the interrupt waited for it, and go out now.
+    this.deliverPending();
   }
 
-  /** No turn started for the Deliveries claude never echoed, so claude lost them, for example in an interrupt. Write them again. */
+  // ---- timers ----
+
+  private armRedeliverTimer(phase: Running): void {
+    clearTimeout(phase.redeliverTimer ?? undefined);
+    phase.redeliverTimer = setTimeout(() => this.redeliverDropped(phase), this.timing.redeliverMs);
+  }
+
+  /**
+   * No turn started for the Messages claude never echoed, so claude may have dropped them, for example in an interrupt.
+   * Each is written once more. One already written twice is given up on: claude most likely read it and its echo has
+   * a shape we do not know, and writing it for ever would run it for ever.
+   */
   private redeliverDropped(phase: Running): void {
-    if (this.phase !== phase || phase.turn.kind !== 'awaiting-turn') return;
-    phase.unacknowledged = [];
-    this.setTurn(phase, { kind: 'between', idleTimer: null });
-    this.deliverPending();
+    if (this.phase !== phase) return;
+    phase.redeliverTimer = null;
+    const { unread } = phase.facts;
+    const resend = unread.filter((entry) => entry.writes < MAX_WRITES);
+    // The status is looked at only after the re-send, so the Agent does not flicker to Idle in between.
+    phase.facts.unread = resend;
+    for (const entry of resend) {
+      phase.process.send(entry.text);
+      entry.writes += 1;
+    }
+    this.giveUpOn(unread.filter((entry) => !resend.includes(entry)));
+    if (resend.length > 0) this.armRedeliverTimer(phase);
+    this.factsChanged(phase);
   }
 
-  private enterBetween(phase: Running): void {
-    const idleTimer = setTimeout(() => this.onIdleTimeout(phase), this.idleTimeoutMs());
-    this.setTurn(phase, { kind: 'between', idleTimer });
-    this.setStatus('idle');
-    this.recycleIfChoiceChanged();
-    this.deliverPending();
+  private giveUpOn(entries: readonly UnreadDelivery[]): void {
+    if (entries.length === 0) return;
+    this.board.markDeliveriesSent(this.agentId, entries.map((entry) => entry.messageId));
+    for (const entry of entries) {
+      console.error(JSON.stringify({ event: 'janko.echo-unmatched', agentId: this.agentId, messageId: entry.messageId }));
+    }
+  }
+
+  /** Counts from the end of the last turn, and only while no turn runs: the wake cannot start before then. */
+  private armWakeTimer(phase: Running): void {
+    clearTimeout(phase.wakeTimer ?? undefined);
+    phase.wakeTimer = null;
+    if (!phase.facts.wakeExpected || phase.facts.turnInFlight) return;
+    phase.wakeTimer = setTimeout(() => this.wakeGivenUp(phase), this.timing.redeliverMs);
+  }
+
+  /** claude folded the finished task's result into the turn that was running, so there is no wake turn to wait for. */
+  private wakeGivenUp(phase: Running): void {
+    if (this.phase !== phase) return;
+    phase.wakeTimer = null;
+    phase.facts.wakeExpected = false;
+    this.factsChanged(phase);
   }
 
   private idleTimeoutMs(): number {
@@ -466,27 +607,40 @@ export class AgentRunner {
 
   /** The process stops but the Agent stays Idle. The next Message resumes its session. */
   private onIdleTimeout(phase: Running): void {
-    if (this.phase === phase && phase.turn.kind === 'between') this.stopProcess(phase);
+    if (this.phase === phase) this.killProcess(phase, 'recycle');
   }
 
-  private interruptTimedOut(phase: Running): void {
-    if (this.phase !== phase || phase.turn.kind !== 'interrupting') return;
-    this.setStatus('idle');
-    this.stopProcess(phase);
+  // ---- status ----
+
+  /**
+   * Called after every change to the facts. Writes the status they imply, then acts on the Idle moment: a process
+   * that is wanted gone goes, and otherwise the idle timer runs for as long as the Agent stays Idle.
+   */
+  private factsChanged(phase: Running): void {
+    if (this.phase !== phase) return;
+    const status = agentStatus(phase.facts);
+    this.setStatus(status);
+    if (status === 'working') {
+      clearTimeout(phase.idleTimer ?? undefined);
+      phase.idleTimer = null;
+    } else if (phase.facts.recycleWanted && this.choiceChanged(phase)) {
+      this.killProcess(phase, 'recycle');
+    } else if (phase.idleTimer === null) {
+      phase.idleTimer = setTimeout(() => this.onIdleTimeout(phase), this.idleTimeoutMs());
+    }
   }
 
-  /** Replaces the turn and cancels the old turn's timer. */
-  private setTurn(phase: Running, turn: Turn): void {
-    clearTimeout(turnTimer(phase.turn) ?? undefined);
-    phase.turn = turn;
+  private choiceChanged(phase: Running): boolean {
+    const agent = this.board.getAgent(this.agentId);
+    return agent !== null && agent !== undefined && startedWithOtherChoice(phase, agent);
   }
 
   // ---- stopping and exiting ----
 
-  /** Kills the process. When it has exited, Messages still waiting start a fresh one. */
-  private stopProcess(phase: Running): void {
-    this.setTurn(phase, { kind: 'between', idleTimer: null });
-    this.phase = { kind: 'stopping', process: phase.process };
+  /** Kills the process tree. When it has exited, Messages still waiting start a fresh one. */
+  private killProcess(phase: Running, why: StopReason): void {
+    clearTimers(phase);
+    this.phase = { kind: 'stopping', process: phase.process, why };
     phase.process.kill();
   }
 
@@ -504,9 +658,19 @@ export class AgentRunner {
       this.deliverPending();
       return;
     }
-    const wasWorking = phase.turn.kind !== 'between';
-    this.setTurn(phase, { kind: 'between', idleTimer: null });
-    // A process that dies between turns costs nothing: the next Message starts it again.
+    // A process that dies while Stop waits for its interrupt is Stop finishing, not a crash.
+    const { stopping } = phase.facts;
+    if (stopping !== null) {
+      const agent = this.board.getAgent(this.agentId);
+      clearTimers(phase);
+      if (agent) this.completeStop(agent, phase.facts.backgroundTasks.length > 0, stopping.dropOnKill);
+      // Messages sent after Stop waited for the interrupt, and go out now.
+      this.deliverPending();
+      return;
+    }
+    // A process that dies while Idle costs nothing: the next Message starts it again.
+    const wasWorking = agentStatus(phase.facts) === 'working';
+    clearTimers(phase);
     if (wasWorking) this.reportCrash(info);
   }
 
@@ -543,8 +707,11 @@ export class AgentRunner {
 
   // ---- Board helpers ----
 
+  /** Writes the status only when it differs. An Ended Agent stays Ended until something makes it Working. */
   private setStatus(status: AgentStatus): void {
-    if (this.board.getAgent(this.agentId)?.status !== status) this.board.setAgentStatus(this.agentId, status);
+    const current = this.board.getAgent(this.agentId)?.status;
+    if (current === status || (current === 'ended' && status === 'idle')) return;
+    this.board.setAgentStatus(this.agentId, status);
   }
 
   private postNote(agent: Agent, text: string): void {

@@ -360,6 +360,39 @@ describe('model settings and Agent rows from before effort existed', () => {
   });
 });
 
+describe('Deliveries in a database from before the dropped state', () => {
+  it('keeps its Deliveries and can drop them', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-old-deliveries-'));
+    const file = path.join(dir, 'board.db');
+    try {
+      const old = new DatabaseSync(file);
+      old.exec(schemaSql.replace("'sent', 'dropped'", "'sent'"));
+      old.exec(`insert into channels (id, name, created_at) values ('ch_1', 'build', 'then');
+        insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, agent_id)
+          values ('th_1', 'ch_1', 'ada', '{}', '{"kind":"owner"}', 'then', 'then', 'home', 'ag_1');
+        insert into agents (id, name, channel_id, home_thread_id, project_folder, model, status, created_at)
+          values ('ag_1', 'ada', 'ch_1', 'th_1', 'C:\\code', 'sonnet', 'idle', 'then');
+        insert into messages (id, thread_id, author, body, created_at)
+          values ('m_1', 'th_1', '{"kind":"owner"}', '{"kind":"text","markdown":"hi"}', 'then');
+        insert into deliveries (agent_id, message_id, state) values ('ag_1', 'm_1', 'pending');`);
+      old.close();
+
+      const board = openBoard(file);
+      const agentId = 'ag_1' as AgentId;
+      expect(board.listDeliveries(agentId).map((d) => d.state)).toEqual(['pending']);
+      expect(board.dropDeliveries(agentId, board.pendingDeliveries(agentId).map((p) => p.message.id))).toBe(1);
+      expect(board.listDeliveries(agentId).map((d) => d.state)).toEqual(['dropped']);
+      board.close();
+
+      const again = openBoard(file); // opening again leaves the table alone
+      expect(again.listDeliveries(agentId).map((d) => d.state)).toEqual(['dropped']);
+      again.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('snapshot', () => {
   it('returns everything plus the latest event seq', () => {
     const { board, channel } = newBoardWithChannel();

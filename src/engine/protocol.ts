@@ -6,7 +6,7 @@ import { z } from 'zod';
 /** What the Agent engine needs to know from one line of a claude process's stdout. */
 export type ClaudeOutput =
   | { kind: 'turn-started'; sessionId: string; model: string }
-  /** claude read one of our stdin messages. It echoes them in the order it reads them, so this acknowledges the oldest unacknowledged one. */
+  /** claude read one of our stdin messages and echoes its text. A message written twice is echoed twice, so the runner matches by text. */
   | { kind: 'message-consumed'; text: string }
   | { kind: 'text'; text: string }
   | { kind: 'tool-use'; toolUseId: string; name: string; input: unknown }
@@ -139,4 +139,40 @@ function toolResultText(content: string | { type: string; text?: string | undefi
   if (content === undefined) return '';
   if (typeof content === 'string') return content;
   return content.map((part) => part.text ?? `[${part.type}]`).join('\n');
+}
+
+const htmlEntities: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'", '&#x27;': "'" };
+
+/** One pass, so `&amp;lt;` becomes `&lt;` and not `<`. */
+const decodeEntities = (text: string) => text.replace(/&(?:lt|gt|amp|quot|#39|#x27);/g, (entity) => htmlEntities[entity] ?? entity);
+
+const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** CRLF and LF are the same line break, so a Message written with one may come back with the other. */
+const normalizeLines = (text: string) => text.replace(/\r\n/g, '\n').trim();
+
+/**
+ * The text of a command tag anywhere in the echo. claude writes the tags in more than one order: a built-in command
+ * such as /compact puts `<command-name>` first. The arguments run to the last closing tag because they may contain
+ * the closing tag themselves.
+ */
+function tagText(echo: string, tag: 'command-name' | 'command-args'): string | null {
+  const pattern = tag === 'command-args' ? /<command-args>([\s\S]*)<\/command-args>/ : /<command-name>([\s\S]*?)<\/command-name>/;
+  return pattern.exec(echo)?.[1] ?? null;
+}
+
+/**
+ * Whether an echo (`message-consumed`) is claude reading the Message we wrote as `written`.
+ * Plain text comes back as written. A slash command comes back as markup, so the name and arguments are compared.
+ */
+export function echoMatches(written: string, echo: string): boolean {
+  const writtenText = normalizeLines(written);
+  const echoText = normalizeLines(echo);
+  if (writtenText === echoText) return true;
+
+  const name = tagText(echoText, 'command-name');
+  if (name === null) return false;
+  const args = tagText(echoText, 'command-args') ?? '';
+  const writtenName = writtenText.match(/^\S+/)?.[0] ?? '';
+  return writtenName === decodeEntities(name).trim() && collapse(writtenText.slice(writtenName.length)) === collapse(decodeEntities(args));
 }

@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { scrubLocalPaths } from './scrub-local-paths.mjs';
 
 const claudeCommand = process.env.JANKO_CLAUDE_COMMAND ?? 'claude';
 const fixturesDir = path.resolve('test/fixtures/claude');
@@ -99,7 +100,7 @@ function startSession({ name, model, effort, resume, env }) {
       const code = await exited;
       lines.push({ dir: 'exit', code });
       const file = path.join(fixturesDir, `${name}.jsonl`);
-      fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+      fs.writeFileSync(file, scrubLocalPaths(lines.map((l) => JSON.stringify(l)).join('\n') + '\n'));
       console.log(`wrote ${lines.length} lines to ${path.relative(process.cwd(), file)}`);
     },
   };

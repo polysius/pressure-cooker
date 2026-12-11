@@ -186,7 +186,7 @@ export function guestFromRow(row: Row): Guest {
 
 export function deliveryFromRow(row: Row): Delivery {
   const state = text(row, 'state');
-  if (state !== 'pending' && state !== 'held' && state !== 'sent') {
+  if (state !== 'pending' && state !== 'held' && state !== 'sent' && state !== 'dropped') {
     throw new Error(`Corrupt row: unknown delivery state ${state}`);
   }
   const deliveryState: DeliveryState = state;
