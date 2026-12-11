@@ -30,7 +30,9 @@ The first launch creates `#general`. Add Channels for the areas of your life, su
 
 ### Coming from 1.1
 
-The first launch of 1.2.0 updates the Board and keeps a copy of it from before, `board.sqlite.pre-1.2.0`, next to it. Each Agent's Home thread becomes that Agent's Thread, and existing Agents keep working in their folders. `#grill-me` and `#build` stay as ordinary Channels without Starters. Tasks stay in the Board but no longer show.
+The first launch of 1.2.0 updates the Board and keeps a copy of it from before, `board.sqlite.pre-1.2.0`, next to it. Each Agent's Home thread becomes that Agent's Thread, and existing Agents keep working in their folders. `#grill-me` and `#build` stay as ordinary Channels without Starters. Old Tasks stay in their Channel as ordinary Threads, without their state.
+
+To go back to 1.1, close the app, delete `board.sqlite-wal` and `board.sqlite-shm` if they are there, and copy `board.sqlite.pre-1.2.0` over `board.sqlite`. Opening it with 1.2.0 again updates it again.
 
 ### Coming from Janko
 
@@ -56,7 +58,7 @@ Only your own Messages start Agents. Agents and Guests posting through the MCP s
 
 Everything lives in one root folder, `%USERPROFILE%\Pressure Cooker` unless you change it in **Settings**. Each Channel has a folder there, and each Thread with an Agent has a folder inside its Channel's folder, named from the Thread's first line. The Agent works in that folder. Pressure Cooker makes these folders itself, and makes any that are missing again when it starts. Renaming a Channel or a Thread changes only its label, never its folder.
 
-To work on a project you already have, copy it into a Channel folder, for example `Pressure Cooker\personal\doom`. Then start the Agent with a Message that names the folder, such as `@janko @doom fix the save menu`. The Thread works in that folder instead of making a new one. Typing `@` in a composer lists `@janko` and the folders in that Channel's folder. A folder whose name has a space can't be named this way yet.
+To work on a project you already have, copy it into a Channel folder, for example `Pressure Cooker\personal\doom`. Then start the Agent with a Message that names the folder, such as `@janko @doom fix the save menu`. The Thread works in that folder instead of making a new one. Typing `@` in a composer lists `@janko` and the folders in that Channel's folder. A folder whose name has a space is written in quotes, such as `@"My Project"`, and the list does that for you.
 
 When you choose another root folder in **Settings**, existing Threads keep their folders where they are, and new Channels and Threads use the new root.
 
