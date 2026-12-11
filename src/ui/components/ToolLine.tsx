@@ -30,7 +30,7 @@ export function ToolLine({ body }: { body: ToolBody }) {
   const state = pending ? 'pending' : body.isError ? 'error' : 'done';
 
   return (
-    <details className="tool" data-state={state}>
+    <details className={body.parentToolUseId ? 'tool tool-helper' : 'tool'} data-state={state}>
       <summary>
         <span className="tool-name">{body.name}</span>
         <span className="tool-summary">{summarizeInput(body.input)}</span>

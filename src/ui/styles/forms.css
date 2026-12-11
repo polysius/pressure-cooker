@@ -136,3 +136,18 @@
   display: inline-flex;
   gap: var(--space-2);
 }
+
+.form .mode-colors {
+  border: 0;
+  padding: 0;
+  margin: var(--space-2) 0 0;
+}
+
+.form .mode-colors legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.form .mode-colors button {
+  margin-top: var(--space-2);
+}

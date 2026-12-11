@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { Message } from '../../core/model';
+import { modeTints } from '../board/mode';
 import { MessageView } from './MessageView';
 import { WorkingIndicator } from './WorkingIndicator';
 
@@ -19,6 +20,7 @@ export function MessageList({
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const followingBottom = useRef(true);
+  const tints = useMemo(() => modeTints(messages), [messages]);
 
   // A newly opened Thread starts at its latest Message.
   useEffect(() => {
@@ -39,7 +41,7 @@ export function MessageList({
   return (
     <div className="messages" ref={scroller} onScroll={onScroll}>
       {messages.map((message) => (
-        <MessageView key={message.id} message={message} />
+        <MessageView key={message.id} message={message} tint={tints.get(message.id) ?? null} />
       ))}
       {workingText !== null && <WorkingIndicator text={workingText} />}
     </div>

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { defaultSettings, type Settings } from '../../core/model';
+import { defaultSettings, type ModeColors, type Settings } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { changedSettings } from '../board/settings';
 import { useBoard } from '../board/BoardProvider';
@@ -11,6 +11,12 @@ interface SettingsFormProps {
   onClose: () => void;
 }
 
+const MODE_COLOR_FIELDS: { mode: keyof ModeColors; label: string }[] = [
+  { mode: 'grilling', label: 'Grilling' },
+  { mode: 'building', label: 'Building' },
+  { mode: 'buildingSubagent', label: 'Building helpers' },
+];
+
 /** The Board's settings: the model assignment for Agents and their subagents, and the two limits. */
 export function SettingsForm({ onClose }: SettingsFormProps) {
   const { state, dispatch } = useBoard();
@@ -20,6 +26,7 @@ export function SettingsForm({ onClose }: SettingsFormProps) {
   const [error, setError] = useState<string | null>(null);
 
   const set = <K extends keyof Settings>(field: K, value: Settings[K]) => setValues((current) => ({ ...current, [field]: value }));
+  const setModeColor = (mode: keyof ModeColors, color: string) => set('modeColors', { ...values.modeColors, [mode]: color });
   const setNumber = (field: 'loopLimit' | 'idleTimeoutMinutes', text: string) => set(field, Number(text));
 
   const submit = async (event: FormEvent) => {
@@ -121,6 +128,19 @@ export function SettingsForm({ onClose }: SettingsFormProps) {
             />
           </label>
         </div>
+        <fieldset className="mode-colors">
+          <legend>Mode colors</legend>
+          <p className="hint">Each Agent Message is tinted by the Thread's Mode when it was written. Talking has no tint.</p>
+          <div className="form-row">
+            {MODE_COLOR_FIELDS.map(({ mode, label }) => (
+              <label key={mode}>
+                {label}
+                <input type="color" value={values.modeColors[mode]} onChange={(event) => setModeColor(mode, event.target.value)} />
+              </label>
+            ))}
+          </div>
+          <button type="button" onClick={() => set('modeColors', defaultSettings.modeColors)}>Reset colors</button>
+        </fieldset>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="form-actions">
           <button type="button" onClick={onClose}>Cancel</button>

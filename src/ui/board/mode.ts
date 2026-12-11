@@ -12,7 +12,7 @@ const BUILDING_COMMAND = '/pstack:poteto-mode';
 function modeStartedBy(message: Message): Mode | null {
   const { body } = message;
   if (body.kind === 'text' && message.author.kind === 'owner') {
-    const command = body.markdown.trim().split(/\s+/, 1)[0];
+    const command = body.markdown.trim().split(/\s+/, 1)[0] ?? '';
     if (command === BUILDING_COMMAND) return 'building';
     if (GRILLING_COMMANDS.has(command)) return 'grilling';
     return null;
