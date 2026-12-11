@@ -18,7 +18,8 @@ function modeStartedBy(message: Message): Mode | null {
     return null;
   }
   // A subagent's own Skill call says nothing about the Agent's Mode.
-  if (body.kind === 'tool' && body.name === 'Skill' && (body.parentToolUseId ?? null) === null) {
+  // A Skill call that failed loaded nothing, so only one that worked changes the Mode.
+  if (body.kind === 'tool' && body.name === 'Skill' && !body.isError && (body.parentToolUseId ?? null) === null) {
     const skill = (body.input as { skill?: unknown } | null)?.skill;
     if (skill === BUILDING_SKILL) return 'building';
     if (typeof skill === 'string' && GRILLING_SKILLS.has(skill)) return 'grilling';

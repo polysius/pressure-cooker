@@ -9,7 +9,7 @@ import { openBoard, type Board } from '../../src/core/board';
 import { inboxItems } from '../../src/core/inbox';
 import { defaultSettings, type Agent, type AgentStatus, type BoardEvent, type Channel, type Message } from '../../src/core/model';
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
-import { AgentRunner } from '../../src/engine/agent-runner';
+import { AgentRunner, TOOL_STOPPED_OUTPUT } from '../../src/engine/agent-runner';
 import { AgentEngine } from '../../src/engine/engine';
 import { buildSystemPrompt } from '../../src/engine/system-prompt';
 import { notificationFor } from '../../src/main/notifications';
@@ -262,6 +262,17 @@ describe('starting an Agent', () => {
     expect(h.replies(agent)).toEqual(['ok: hello there']);
     expect(h.board.getAgent(agent.id)?.sessionId).toMatch(/^[0-9a-f-]{36}$/);
     expect(statuses).toEqual(['working', 'idle']);
+  });
+
+  it("closes a helper's tool line that never got a result once the call that started the helper returns", async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, '[helper-open] go');
+
+    const tools = homeMessages(h, agent).flatMap((m) => (m.body.kind === 'tool' ? [m.body] : []));
+    expect(tools.map((t) => [t.name, t.parentToolUseId === null ? 'own' : 'helper', t.output, t.isError])).toEqual([
+      ['Agent', 'own', 'helper stopped', true],
+      ['Bash', 'helper', TOOL_STOPPED_OUTPUT, true],
+    ]);
   });
 
   it('turns tool calls into tool Messages with their output filled in', async () => {

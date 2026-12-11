@@ -182,6 +182,8 @@ export class AgentRunner {
   private phase: Phase = { kind: 'none' };
   /** Tool calls whose result has not arrived: tool use id to the Message that shows it. */
   private readonly toolMessages = new Map<string, MessageId>();
+  /** For each open subagent tool line, the tool call that started its subagent, so they close together. */
+  private readonly helperParents = new Map<string, string>();
   private closed = false;
   /** While paused no process starts, and Deliveries stay pending. */
   private paused = false;
@@ -503,6 +505,7 @@ export class AgentRunner {
           },
         });
         this.toolMessages.set(output.toolUseId, message.id);
+        this.helperParents.set(output.toolUseId, output.parentToolUseId);
         break;
       }
       case 'tool-result':
@@ -510,7 +513,10 @@ export class AgentRunner {
         const messageId = this.toolMessages.get(output.toolUseId);
         if (messageId === undefined) break;
         this.toolMessages.delete(output.toolUseId);
+        this.helperParents.delete(output.toolUseId);
         this.board.updateToolCall({ messageId, output: output.output, isError: output.isError });
+        // A subagent is done once the call that started it has its result, so a line of its own still open never will.
+        this.closeHelperLinesOf(output.toolUseId);
         break;
       }
       case 'sign-in-failed':
@@ -751,6 +757,17 @@ export class AgentRunner {
     return `Pressure Cooker could not start \`claude\` (${info.startError}).${hint}`;
   }
 
+  /** Closes the still-open tool lines of the subagent that the tool call `parentToolUseId` started. */
+  private closeHelperLinesOf(parentToolUseId: string): void {
+    for (const [toolUseId, parent] of this.helperParents) {
+      if (parent !== parentToolUseId) continue;
+      const messageId = this.toolMessages.get(toolUseId);
+      this.helperParents.delete(toolUseId);
+      this.toolMessages.delete(toolUseId);
+      if (messageId !== undefined) this.board.updateToolCall({ messageId, output: TOOL_STOPPED_OUTPUT, isError: true });
+    }
+  }
+
   /** A tool line whose result never came would show Running for ever, so close it with an error. */
   private closeOpenToolCalls(): void {
     for (const messageId of this.toolMessages.values()) {
@@ -761,6 +778,7 @@ export class AgentRunner {
       }
     }
     this.toolMessages.clear();
+    this.helperParents.clear();
   }
 
   // ---- Board helpers ----

@@ -9,6 +9,7 @@
 //   [wake-delay <ms>] with [bg]: the finished task's own turn starts <ms> later, which holds the waking window open
 //   [write <path>]   a Write tool call for <path>
 //   [edit <path>]    an Edit tool call for <path>
+//   [helper-open]    a subagent that starts a Bash call and returns before that call has a result
 //   [signed-out]     answer like a claude with no sign-in
 //   [exit <code>]    exit at once with <code>
 //   [deaf]           ignore an interrupt during this turn, to test Stop's fallback of killing the process
@@ -116,6 +117,14 @@ async function runTurn(text) {
     const input = verb === 'write' ? { file_path: filePath, content: 'fake' } : { file_path: filePath, old_string: 'a', new_string: 'b' };
     conversation('assistant', [{ type: 'tool_use', id, name: verb === 'write' ? 'Write' : 'Edit', input }]);
     conversation('user', [{ tool_use_id: id, type: 'tool_result', content: `updated ${filePath}`, is_error: false }]);
+  }
+
+  if (text.includes('[helper-open]')) {
+    const parentId = nextToolId();
+    conversation('assistant', [{ type: 'tool_use', id: parentId, name: 'Agent', input: { description: 'helper', subagent_type: 'general-purpose', prompt: 'look' } }]);
+    const childId = nextToolId();
+    conversation('assistant', [{ type: 'tool_use', id: childId, name: 'Bash', input: { command: 'echo hi' } }], { parent_tool_use_id: parentId });
+    conversation('user', [{ tool_use_id: parentId, type: 'tool_result', content: 'helper stopped', is_error: true }]);
   }
 
   const tool = text.match(/\[tool (\d+)\]/);

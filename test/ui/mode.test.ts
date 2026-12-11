@@ -49,6 +49,11 @@ describe('modeTints', () => {
     expect(tintsOf([skill('pstack:poteto-mode'), reply()])).toEqual([null, 'building']);
   });
 
+  it('is not changed by a Skill call that failed, since it loaded nothing', () => {
+    const failed = message(agent, { kind: 'tool', toolUseId: 'f', name: 'Skill', input: { skill: 'grilling' }, output: 'no such skill', isError: true, parentToolUseId: null });
+    expect(tintsOf([failed, reply()])).toEqual([null, null]);
+  });
+
   it('is left alone by other skills such as deslop', () => {
     expect(tintsOf([skill('grilling'), skill('deslop'), reply()])).toEqual([null, 'grilling', 'grilling']);
     expect(tintsOf([skill('deslop'), reply()])).toEqual([null, null]);
