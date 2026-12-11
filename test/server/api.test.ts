@@ -183,6 +183,33 @@ describe('identity', () => {
   });
 });
 
+describe('the Inbox', () => {
+  it('seen is for the Owner only, returns the Thread, and clears its items', async () => {
+    const channel = await newChannel();
+    const agent = newAgent(board, channel.id);
+    board.postMessage({ threadId: agent.threadId, author: { kind: 'agent', agentId: agent.id }, body: { kind: 'text', markdown: '@owner decide' } });
+    const guest = (await call('POST', '/api/guests', { name: 'g' })).json;
+
+    expect((await call('POST', `/api/threads/${agent.threadId}/seen`, undefined, { 'X-Janko-As': guest.id })).status).toBe(403);
+    expect((await call('POST', `/api/threads/${agent.threadId}/seen`, undefined, { 'X-Janko-As': agent.id })).status).toBe(403);
+    expect(board.getThread(agent.threadId)?.ownerSeenAt).toBeNull();
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const seen = await call('POST', `/api/threads/${agent.threadId}/seen`);
+    expect(seen.status).toBe(200);
+    expect(seen.json).toMatchObject({ id: agent.threadId, mentionAt: expect.any(String), ownerSeenAt: expect.any(String) });
+    expect(seen.json.ownerSeenAt > seen.json.mentionAt).toBe(true);
+    expect((await call('GET', '/api/state')).json.threads[0]).toMatchObject({ ownerSeenAt: seen.json.ownerSeenAt });
+    expect((await call('POST', '/api/threads/th_missing/seen')).status).toBe(404);
+  });
+
+  it('accepts a Handle in Settings and refuses a bad one', async () => {
+    expect((await call('PATCH', '/api/settings', { handle: '@boss' })).json.handle).toBe('@boss');
+    for (const bad of ['boss', '@', '@a b', '']) expect((await call('PATCH', '/api/settings', { handle: bad })).status, bad).toBe(400);
+    expect((await call('GET', '/api/settings')).json.handle).toBe('@boss');
+  });
+});
+
 describe('guests and settings', () => {
   it('registers a Guest idempotently by name', async () => {
     const first = await call('POST', '/api/guests', { name: 'session-a' });

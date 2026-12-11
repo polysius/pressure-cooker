@@ -17,6 +17,8 @@ export function buildSystemPrompt(agent: Agent, thread: Thread, channel: Channel
     grillingParagraph(),
     '',
     ownerOnlySkillParagraph(),
+    '',
+    handleParagraph(settings),
   ].join('\n');
 }
 
@@ -44,4 +46,8 @@ function ownerOnlySkillParagraph(): string {
     'Never try to start such a skill yourself, and never tell the Owner it has started before they run the card. ' +
     'When a Message from the Owner itself starts such a skill, follow the skill.'
   );
+}
+
+function handleParagraph(settings: Settings): string {
+  return `When you need a decision from the Owner, or they must do something, write their Handle, ${settings.handle}, in your Message. It puts the Thread in their Inbox.`;
 }

@@ -66,4 +66,6 @@ export const settingsSchema = z.object({
   codingModel: z.string().trim().min(1),
   codingEffort: effortSchema,
   rootFolder: z.string().trim().min(1),
+  // What an Agent writes to put a Thread in the Owner's Inbox. A whole word after the `@`, so it can sit in a pattern and in prose.
+  handle: z.string().regex(/^@[A-Za-z0-9_.-]+$/, 'The Handle starts with @ and has letters, digits, _, . or - after it.'),
 });

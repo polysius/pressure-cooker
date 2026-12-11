@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAgentChoice } from '../../src/core/agent-choice';
 import { openBoard, type Board } from '../../src/core/board';
+import { inboxItems } from '../../src/core/inbox';
 import { defaultSettings, type Agent, type AgentStatus, type BoardEvent, type Channel, type Message } from '../../src/core/model';
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
 import { AgentRunner } from '../../src/engine/agent-runner';
@@ -206,7 +207,7 @@ function notificationsFor(events: Agent[]): { atEvent: number }[] {
   events.forEach((agent, index) => {
     const event: BoardEvent = { type: 'agent', agent };
     const previousAgentStatus = events[index - 1]?.status ?? null;
-    const context = { previousAgentStatus, latestAgentText: null, thread: { id: agent.threadId, title: 'A Thread' } };
+    const context = { previousAgentStatus, latestAgentText: null, thread: { id: agent.threadId, title: 'A Thread' }, handle: '@owner' };
     if (notificationFor(event, context)) raised.push({ atEvent: index });
   });
   return raised;
@@ -628,6 +629,16 @@ describe('End and waking', () => {
     expect(prompt).toContain('`grilling` and `domain-modeling` skills');
     expect(prompt).toContain('`post_run_card`');
     expect(prompt).toContain('Never try to start such a skill yourself');
+  });
+
+  it('tells an Agent the Owner\'s Handle from Settings', () => {
+    const h = setup({ start: false });
+    const agent = h.createAgent();
+    const thread = h.board.getThread(agent.threadId)!;
+    const sentence = (handle: string) =>
+      `When you need a decision from the Owner, or they must do something, write their Handle, ${handle}, in your Message. It puts the Thread in their Inbox.`;
+    expect(buildSystemPrompt(agent, thread, h.channel, h.board.getSettings())).toContain(sentence('@owner'));
+    expect(buildSystemPrompt(agent, thread, h.channel, { ...h.board.getSettings(), handle: '@boss' })).toContain(sentence('@boss'));
   });
 
   it('stops the process after the idle timeout and resumes the same session on the next Message', async () => {
@@ -1631,6 +1642,55 @@ describe('a Fresh session', () => {
     await until(() => h.replies(agent).length === 1, 'the new Agent to answer');
     expect(h.replies(agent)).toEqual(['ok: back again']);
     expect(h.status(old)).toBe('ended');
+  });
+});
+
+describe('Your turn', () => {
+  const yourTurnAt = (h: Harness, agent: Agent) => h.board.getThread(agent.threadId)?.yourTurnAt ?? null;
+
+  it('is set when the Agent finishes a turn, and by nothing the Owner did to it', async () => {
+    const h = setup({ idleTimeoutMs: 300 });
+    const agent = h.createAgent();
+    expect(yourTurnAt(h, agent)).toBeNull();
+    h.say(agent, 'hello');
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the first reply and Idle');
+    expect(yourTurnAt(h, agent)).not.toBeNull();
+  });
+
+  it('is not set by the idle timeout, pause or End, which leave an Idle Agent as it was', async () => {
+    const h = setup({ idleTimeoutMs: 300 });
+    const agent = h.createAgent();
+    h.say(agent, 'hello');
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'Idle');
+    // The Owner opens the Thread, so anything that sets Your turn again would show.
+    await pause(5);
+    h.board.markSeen(agent.threadId);
+    const seen = h.board.getThread(agent.threadId)?.ownerSeenAt;
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    await until(() => !isAlive(pid), 'the idle timeout to stop the process');
+    expect(await h.engine.pause()).toBe(true);
+    h.engine.resume();
+    h.engine.end(agent.id);
+    await pause(300);
+    expect(h.status(agent)).toBe('ended');
+    expect(inboxItems([h.board.getThread(agent.threadId)!]).map((item) => item.kind)).toEqual([]);
+    expect(h.board.getThread(agent.threadId)?.ownerSeenAt).toBe(seen);
+  });
+
+  it('is not set by End of a Working Agent, nor by a Fresh session\'s new Agent starting', async () => {
+    const h = setup();
+    const old = h.createAgent();
+    h.say(old, '[tool 1200] a long step');
+    await until(() => h.status(old) === 'working', 'the Agent to work');
+    h.engine.end(old.id);
+    const { agent } = h.board.startFreshSession(old.threadId);
+    await until(() => h.status(old) === 'ended', 'End');
+    expect(yourTurnAt(h, old)).toBeNull();
+
+    h.say(agent, 'fresh start');
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the new Agent to answer');
+    expect(yourTurnAt(h, old)).not.toBeNull();
   });
 });
 

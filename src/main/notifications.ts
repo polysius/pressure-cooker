@@ -1,4 +1,5 @@
 // Which Board events the Owner hears about. Pure, so the rules can be tested without Electron.
+import { mentionsHandle } from '../core/inbox';
 import type { AgentStatus, BoardEvent, Thread, ThreadId } from '../core/model';
 
 export interface Notification {
@@ -16,6 +17,8 @@ export interface NotificationContext {
   latestAgentText: string | null;
   /** The Thread of the event's Agent, for an `agent` or `loop-guard` event. */
   thread: Pick<Thread, 'id' | 'title'> | null;
+  /** The Owner's Handle, which makes a Message a Mention. */
+  handle: string;
 }
 
 const BODY_LIMIT = 200;
@@ -29,9 +32,16 @@ export function toastText(text: string): string {
 export function notificationFor(event: BoardEvent, context: NotificationContext): Notification | null {
   const { thread } = context;
   switch (event.type) {
+    case 'message': {
+      const { author, body } = event.message;
+      if (!thread || author.kind !== 'agent' || body.kind !== 'text' || !mentionsHandle(body.markdown, context.handle)) return null;
+      return { title: thread.title, body: toastText(body.markdown), threadId: thread.id };
+    }
     case 'agent': {
       // Only the step from Working to Idle: a Stop also gets here, but starting, ending and waking do not.
       if (!thread || context.previousAgentStatus !== 'working' || event.agent.status !== 'idle') return null;
+      // A Mention in that text has notified already, so a second toast for the same Message would repeat it.
+      if (context.latestAgentText !== null && mentionsHandle(context.latestAgentText, context.handle)) return null;
       return {
         title: thread.title,
         body: toastText(context.latestAgentText ?? '') || 'Finished working.',

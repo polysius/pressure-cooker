@@ -31,7 +31,10 @@ create table if not exists threads (
   claimed_by text,
   blocked_reason text,
   failed_reason text,
-  assignee text
+  assignee text,
+  owner_seen_at text,
+  mention_at text,
+  your_turn_at text
 );
 create index if not exists threads_by_channel on threads(channel_id);
 
@@ -99,4 +102,7 @@ create table if not exists events (
 export const addedColumns: readonly { table: string; column: string; type: string }[] = [
   { table: 'agents', column: 'effort', type: 'text' },
   { table: 'agents', column: 'background_tasks', type: 'integer not null default 0' },
+  { table: 'threads', column: 'owner_seen_at', type: 'text' },
+  { table: 'threads', column: 'mention_at', type: 'text' },
+  { table: 'threads', column: 'your_turn_at', type: 'text' },
 ];

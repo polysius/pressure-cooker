@@ -112,6 +112,9 @@ export function threadFromRow(row: Row, dependsOn: readonly ThreadId[]): Thread 
     createdBy: authorSchema.parse(json(row, 'created_by')),
     createdAt: text(row, 'created_at'),
     lastActivityAt: text(row, 'last_activity_at'),
+    ownerSeenAt: textOrNull(row, 'owner_seen_at'),
+    mentionAt: textOrNull(row, 'mention_at'),
+    yourTurnAt: textOrNull(row, 'your_turn_at'),
   };
   const kind = text(row, 'kind');
   switch (kind) {
