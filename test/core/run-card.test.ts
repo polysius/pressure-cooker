@@ -44,6 +44,12 @@ describe('command and brief validation', () => {
     ['/a b', false],
     ['/a\nb', false],
     [' /a', false],
+    ['/pstack:poteto-mode', true],
+    ['/grill-with-docs', true],
+    ['/a\u200Bb', false],
+    ['/a\u202Eb', false],
+    ['//a', false],
+    ['/a b', false],
     ['', false],
   ])('command %j is ok: %s', (command, ok) => {
     expect(commandProblem(command) === null).toBe(ok);
@@ -86,6 +92,17 @@ describe('Run cards on the Board', () => {
     expect(stateOf(second)).toBe('waiting');
     const announced = board.eventsSince(seq).flatMap((e) => (e.event.type === 'message' ? [e.event.message.id] : []));
     expect(announced).toEqual([first.id, second.id]);
+  });
+
+  it('expires every waiting card of a Thread on a Fresh session and announces it', () => {
+    const { board, agent, post, stateOf } = setup();
+    const card = post('one');
+    const seq = board.latestSeq();
+    board.startFreshSession(agent.threadId);
+    expect(stateOf(card)).toBe('expired');
+    expect(board.waitingRunCard(agent.threadId)).toBeNull();
+    const announced = board.eventsSince(seq).flatMap((e) => (e.event.type === 'message' ? [e.event.message.id] : []));
+    expect(announced).toContain(card.id);
   });
 
   it('keeps cards that ran or were dismissed as they are when a new one comes', () => {
