@@ -253,6 +253,10 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       const started = board.startAgentInNote({ threadId, markdown, folder, ...resolveAgentChoice({}, board.getSettings()) });
       return ok(started.message, 201);
     }),
+    route('POST', '/api/threads/:id/seen', (ctx) => {
+      if (ctx.caller.kind !== 'owner') throw new BoardError('forbidden', 'Only the Owner can mark a Thread seen.');
+      return ok(board.markSeen(asThreadId(ctx.params.id ?? '')));
+    }),
     route('PATCH', '/api/threads/:id/labels', async (ctx) =>
       ok(board.setLabels(asThreadId(ctx.params.id ?? ''), await ctx.body(labelsPatchBody))),
     ),

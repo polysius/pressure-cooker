@@ -12,7 +12,7 @@ const own: Thread = {
   labels: {},
   createdBy: { kind: 'owner' },
   createdAt: '',
-  lastActivityAt: '',
+  lastActivityAt: '', ownerSeenAt: null, mentionAt: null, yourTurnAt: null,
   kind: 'agent',
   agentId: recipient.id,
   folder: 'C:\\root\\build\\fix-login',

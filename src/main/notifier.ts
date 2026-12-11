@@ -13,13 +13,19 @@ export function watchBoard(board: Board, show: (notification: Notification) => v
   for (const agent of board.snapshot().agents) agentStatus.set(agent.id, agent.status);
 
   return board.subscribe(({ event }) => {
-    const agentId = event.type === 'agent' ? event.agent.id : event.type === 'loop-guard' ? event.agentId : null;
+    const agentId =
+      event.type === 'agent' ? event.agent.id
+      : event.type === 'loop-guard' ? event.agentId
+      : event.type === 'message' && event.message.author.kind === 'agent' ? event.message.author.agentId
+      : null;
     const agent = agentId === null ? null : board.getAgent(agentId);
     const wentIdle = event.type === 'agent' && agentStatus.get(event.agent.id) === 'working' && event.agent.status === 'idle';
     const notification = notificationFor(event, {
       previousAgentStatus: event.type === 'agent' ? (agentStatus.get(event.agent.id) ?? null) : null,
       latestAgentText: wentIdle && agent ? latestTextOf(board, agent.threadId, agent.id) : null,
-      thread: agent ? board.getThread(agent.threadId) : null,
+      // A Mention names the Thread the Message is in, which is not always the Agent's own.
+      thread: event.type === 'message' ? board.getThread(event.message.threadId) : agent ? board.getThread(agent.threadId) : null,
+      handle: board.getSettings().handle,
     });
     // Remember after deciding, so the decision saw the state before this event.
     if (event.type === 'agent') agentStatus.set(event.agent.id, event.agent.status);

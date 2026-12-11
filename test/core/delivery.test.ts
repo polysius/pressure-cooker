@@ -11,7 +11,7 @@ import { agentAuthor, deliveriesOf, newAgent, newBoardWithChannel, owner, testRo
 const text = (markdown: string) => ({ kind: 'text' as const, markdown });
 
 describe('delivery target (pure)', () => {
-  const base = { id: 'th_1' as ThreadId, channelId: 'ch_1' as never, title: 't', labels: {}, createdBy: owner, createdAt: '', lastActivityAt: '' };
+  const base = { id: 'th_1' as ThreadId, channelId: 'ch_1' as never, title: 't', labels: {}, createdBy: owner, createdAt: '', lastActivityAt: '', ownerSeenAt: null, mentionAt: null, yourTurnAt: null };
   const ada = 'ag_ada' as AgentId;
 
   it('sends an Agent Thread Messages to its current Agent', () => {
@@ -54,7 +54,7 @@ describe('decideDelivery (pure)', () => {
   const input = (over: Partial<DeliveryInput> & { status?: Agent['status'] } = {}): DeliveryInput => {
     const target = agent(over.status ?? 'idle');
     return {
-      thread: { id: target.threadId, channelId: target.channelId, title: 'Ada', labels: {}, createdBy: owner, createdAt: '', lastActivityAt: '', kind: 'agent', agentId: target.id, folder: '.' },
+      thread: { id: target.threadId, channelId: target.channelId, title: 'Ada', labels: {}, createdBy: owner, createdAt: '', lastActivityAt: '', ownerSeenAt: null, mentionAt: null, yourTurnAt: null, kind: 'agent', agentId: target.id, folder: '.' },
       target,
       author: owner,
       body: text('hi'),
