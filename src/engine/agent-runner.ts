@@ -129,6 +129,8 @@ export class AgentRunner {
   private closed = false;
   /** Messages that were waiting when the Agent ended. Only a Message the Owner writes after End wakes it. */
   private unreadAtEnd = new Set<MessageId>();
+  /** Messages that were waiting when Stop killed the process. Only a Message or Delivery that comes after Stop starts it again. */
+  private unreadAtStop = new Set<MessageId>();
 
   constructor(
     private readonly board: Board,
@@ -166,7 +168,11 @@ export class AgentRunner {
     this.unreadAtEnd = new Set(this.board.pendingDeliveries(this.agentId).map((p) => p.message.id));
   }
 
-  /** Stop: ends the current step and leaves the process alive. */
+  /**
+   * Stop: the Agent ends up Idle from every Working state. A step in flight is interrupted and the process stays alive.
+   * With no step in flight there is nothing to interrupt, and claude's interrupt does not reach background subagents,
+   * so the process is killed with its tree and the next Message resumes the session.
+   */
   stop(): void {
     const phase = this.phase;
     if (phase.kind !== 'running') return;
@@ -176,15 +182,26 @@ export class AgentRunner {
         this.setTurn(phase, { kind: 'interrupting', timer: setTimeout(() => this.interruptTimedOut(phase), this.timing.stopGraceMs) });
         break;
       case 'awaiting-turn':
-        // The turn already ended, so there is nothing to interrupt. A Message claude has not read is written
-        // again when the wait ends, and that starts a turn like any other Message.
       case 'backgrounded':
       case 'waking':
-        // Nothing is in flight to interrupt, and the background tasks are not a step of the Agent's own.
+        this.killForStop(phase);
+        break;
       case 'between':
       case 'interrupting':
         break;
     }
+  }
+
+  /** Unread Deliveries stay pending but do not restart the Agent: the Owner asked it to stop, so they wait for the next one. */
+  private killForStop(phase: Running): void {
+    const agent = this.board.getAgent(this.agentId);
+    if (!agent) return;
+    this.unreadAtStop = new Set(this.board.pendingDeliveries(agent.id).map((p) => p.message.id));
+    const hadBackgroundTasks = phase.backgroundTasks > 0;
+    this.stopProcess(phase);
+    this.board.setAgentBackgroundTasks(agent.id, 0);
+    this.setStatus('idle');
+    this.postNote(agent, hadBackgroundTasks ? 'Stopped. The background subagents were stopped too.' : 'Stopped.');
   }
 
   /** End: kills the process, marks the Agent Ended and releases its Claims. */
@@ -222,7 +239,7 @@ export class AgentRunner {
 
   /** An Ended Agent wakes only on a Message the Owner wrote after End. */
   private shouldWake(agent: Agent, pending: readonly PendingDelivery[]): boolean {
-    if (pending.length === 0) return false;
+    if (pending.every((p) => this.unreadAtStop.has(p.message.id))) return false;
     return agent.status !== 'ended' || pending.some((p) => p.message.author.kind === 'owner' && !this.unreadAtEnd.has(p.message.id));
   }
 
@@ -265,6 +282,7 @@ export class AgentRunner {
       sessionUnsaved: agent.sessionId === null,
     };
     this.unreadAtEnd.clear();
+    this.unreadAtStop.clear();
     this.phase = running;
     return running;
   }

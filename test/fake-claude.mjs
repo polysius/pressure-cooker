@@ -4,8 +4,9 @@
 //
 // Each user message is a turn. Directives in the message script the turn:
 //   [tool <ms>]      a Bash step that takes <ms>; messages written meanwhile are read after it and answered in the same turn
-//   [bg <ms>]        launch a background subagent that finishes after <ms>. The turn replies and ends while it runs. When it
+//   [bg <ms>]        (may repeat) launch a background subagent that finishes after <ms>. The turn replies and ends while it runs. When it
 //                    finishes, claude starts a turn of its own, with no message from stdin, that says "background task finished"
+//   [wake-delay <ms>] with [bg]: the finished task's own turn starts <ms> later, which holds the waking window open
 //   [write <path>]   a Write tool call for <path>
 //   [edit <path>]    an Edit tool call for <path>
 //   [signed-out]     answer like a claude with no sign-in
@@ -129,8 +130,8 @@ async function runTurn(text) {
     for (const message of turn.midTurn) echo(message);
   }
 
-  const background = text.match(/\[bg (\d+)\]/);
-  if (background) launchBackgroundTask(Number(background[1]));
+  const wakeDelayMs = Number(text.match(/\[wake-delay (\d+)\]/)?.[1] ?? 0);
+  for (const [, ms] of text.matchAll(/\[bg (\d+)\]/g)) launchBackgroundTask(Number(ms), wakeDelayMs);
 
   const reply = [`ok: ${text}`, ...turn.midTurn.map((message) => `also: ${message}`)].join(' | ');
   conversation('assistant', [{ type: 'text', text: reply }]);
@@ -138,7 +139,7 @@ async function runTurn(text) {
 }
 
 /** Claude's own Agent tool call, the task it starts, and the moment the task is done. The turn goes on without waiting for it. */
-function launchBackgroundTask(ms) {
+function launchBackgroundTask(ms, wakeDelayMs) {
   const toolUseId = nextToolId();
   const taskId = `task_fake_${toolUseId}`;
   const description = `background task ${ms}ms`;
@@ -155,8 +156,10 @@ function launchBackgroundTask(ms) {
     backgroundTasks.splice(0, backgroundTasks.length, ...backgroundTasks.filter((task) => task.task_id !== taskId));
     emitBackgroundTasks();
     // The finished task wakes claude: it starts a turn by itself, after any turn that is running now.
-    inbox.push(WAKE);
-    pump();
+    setTimeout(() => {
+      inbox.push(WAKE);
+      pump();
+    }, wakeDelayMs);
   }, ms);
 }
 
