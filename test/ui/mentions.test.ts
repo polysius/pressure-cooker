@@ -7,6 +7,7 @@ import {
   mentionOptions,
   moveHighlight,
 } from '../../src/ui/board/mentions';
+import { mentionedFolder } from '../../src/core/folders';
 
 describe('activeMention', () => {
   it('finds the @ the caret is inside', () => {
@@ -86,6 +87,14 @@ describe('insertMention', () => {
   it('replaces the typed part with the name and a space, and puts the caret after it', () => {
     const mention = activeMention('ask @ja', 7)!;
     expect(insertMention('ask @ja', mention, 'janko')).toEqual({ text: 'ask @janko ', caret: 11 });
+  });
+
+  it('quotes a name with whitespace, and the server reads it back as that folder', () => {
+    const mention = activeMention('ask @My', 7)!;
+    const { text, caret } = insertMention('ask @My', mention, 'My Project');
+    expect(text).toBe('ask @"My Project" ');
+    expect(caret).toBe(text.length);
+    expect(mentionedFolder(text, ['My Project'])).toBe('My Project');
   });
 
   it('keeps the text after the caret', () => {

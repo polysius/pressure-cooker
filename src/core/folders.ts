@@ -8,7 +8,8 @@ const NAME_LIMIT = 40;
 const EMPTY_NAME = 'thread';
 
 // A mention starts at an @ that does not follow a word character, so `email@host` is not one.
-const MENTION = /(?<!\w)@([^\s@]+)/g;
+// A folder name with whitespace is quoted: `@"My Project"`.
+const MENTION = /(?<!\w)@(?:"([^"]+)"|([^\s@]+))/g;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
 
 // Characters Windows does not allow in a name, plus control characters. Tab, newline and the like are left for the
@@ -21,7 +22,7 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
 /** A folder name from a Channel's name or a Thread's first line. Mentions are dropped. See ADR 0008 for the rules. */
 export function folderNameFrom(text: string): string {
   const cleaned = text
-    .replace(/(?<!\w)@\S+/g, '')
+    .replace(/(?<!\w)@(?:"[^"]*"|\S+)/g, '')
     .toLowerCase()
     .replace(FORBIDDEN_CHARACTERS, '')
     .replace(/\s+/g, '-')
@@ -43,8 +44,9 @@ export function uniqueFolderName(base: string, taken: Iterable<string>): string 
 
 /** The first @word, other than @janko, that names a folder in `existing`. Returns the folder's own spelling. */
 export function mentionedFolder(markdown: string, existing: readonly string[]): string | null {
-  for (const [, word] of markdown.matchAll(MENTION)) {
-    for (const candidate of [word, word?.replace(TRAILING_PUNCTUATION, '')]) {
+  for (const [, quoted, word] of markdown.matchAll(MENTION)) {
+    const candidates = quoted === undefined ? [word, word?.replace(TRAILING_PUNCTUATION, '')] : [quoted];
+    for (const candidate of candidates) {
       if (!candidate || candidate.toLowerCase() === AGENT_NAME) continue;
       const folder = existing.find((name) => name.toLowerCase() === candidate.toLowerCase());
       if (folder !== undefined) return folder;
@@ -75,12 +77,20 @@ export class FolderStore {
 
   /** The folder names inside the Channel folder, sorted. A Channel folder that does not exist yet has none. */
   listFolders(channel: Pick<Channel, 'folderName'>): string[] {
+    return this.readEntries(channel)
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b));
+  }
+
+  /** Every name inside the Channel folder, files included. */
+  private listEntries(channel: Pick<Channel, 'folderName'>): string[] {
+    return this.readEntries(channel).map((entry) => entry.name);
+  }
+
+  private readEntries(channel: Pick<Channel, 'folderName'>): fs.Dirent[] {
     try {
-      return fs
-        .readdirSync(this.channelFolder(channel), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-        .sort((a, b) => a.localeCompare(b));
+      return fs.readdirSync(this.channelFolder(channel), { withFileTypes: true });
     } catch (error) {
       if (isMissing(error)) return [];
       throw error;
@@ -108,9 +118,10 @@ export class FolderStore {
     takenByThreads: readonly string[],
     nameFrom: string = text,
   ): string {
-    const onDisk = this.listFolders(channel);
-    const adopted = mentionedFolder(text, onDisk);
-    const name = adopted ?? uniqueFolderName(folderNameFrom(firstLineOf(nameFrom)), [...onDisk, ...takenByThreads]);
+    const adopted = mentionedFolder(text, this.listFolders(channel));
+    // A file of the same name blocks a new folder too, so every entry counts as taken, not only the folders.
+    const name =
+      adopted ?? uniqueFolderName(folderNameFrom(firstLineOf(nameFrom)), [...this.listEntries(channel), ...takenByThreads]);
     const folder = path.join(this.channelFolder(channel), name);
     fs.mkdirSync(folder, { recursive: true });
     return folder;

@@ -100,6 +100,27 @@ describe('a board from 1.1.1', () => {
     board.close();
   });
 
+  it('turns a Home thread with no Agent row, or no agent_id, into a Note with no folder', () => {
+    build111Board();
+    const old = new DatabaseSync(file);
+    old.exec(`
+      insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, agent_id) values
+        ('th_orphan', 'ch_build', 'orphan', '{}', '${owner}', '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z', 'home', 'ag_gone'),
+        ('th_noagent', 'ch_build', 'noagent', '{}', '${owner}', '2026-12-05T00:00:01Z', '2026-12-05T00:00:01Z', 'home', null);`);
+    old.close();
+    const board = open();
+
+    for (const id of ['th_orphan', 'th_noagent']) {
+      const thread = board.getThread(id as ThreadId);
+      expect(thread).toMatchObject({ kind: 'note' });
+      expect(thread).not.toHaveProperty('folder');
+      expect(thread).not.toHaveProperty('agentId');
+    }
+    expect(() => board.snapshot()).not.toThrow();
+    expect(board.listThreads().filter((t) => t.kind === 'agent')).toHaveLength(2);
+    board.close();
+  });
+
   it('keeps each Agent whole, points it at its Thread and names every one janko', () => {
     build111Board();
     const board = open();
