@@ -133,6 +133,15 @@ export type EventListener = (event: LoggedEvent) => void;
 
 const TITLE_LIMIT = 80;
 
+const DEFAULT_CHANNELS_SEEDED = 'default_channels_seeded';
+
+/** The Channels of the Owner's workflow: grill an idea into docs, then Hand off to build it. */
+const defaultChannels: readonly { name: string; starter: Starter | null }[] = [
+  { name: 'general', starter: null },
+  { name: 'grill-me', starter: { command: '/grill-with-docs', model: null } },
+  { name: 'build', starter: { command: '/pstack:poteto-mode', model: null } },
+];
+
 function newId(prefix: 'ch' | 'th' | 'msg' | 'ag' | 'gu'): string {
   return `${prefix}_${randomBytes(8).toString('base64url')}`;
 }
@@ -338,26 +347,40 @@ export class Board {
   // ---- channels ----
 
   createChannel(input: { name: string; projectFolder?: string | null; starter?: Starter | null }): Channel {
+    return this.write(() => this.insertChannel(input));
+  }
+
+  private insertChannel(input: { name: string; projectFolder?: string | null; starter?: Starter | null }): Channel {
+    const name = this.requireFreeChannelName(input.name, null);
+    const channel: Channel = {
+      id: newId('ch') as ChannelId,
+      name,
+      projectFolder: input.projectFolder ?? null,
+      starter: input.starter ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    this.db
+      .prepare('insert into channels (id, name, project_folder, starter, created_at) values (?, ?, ?, ?, ?)')
+      .run(channel.id, channel.name, channel.projectFolder, channel.starter && JSON.stringify(channel.starter), channel.createdAt);
+    this.append({ type: 'channel', channel });
+    return channel;
+  }
+
+  /**
+   * Creates the default Channels the first time it runs on this Board, and does nothing after that.
+   * The flag lives in the Board, so renaming or editing a default Channel never brings it back.
+   * A Channel whose name is already taken is skipped. Returns the Channels it created.
+   */
+  seedDefaultChannels(): Channel[] {
     return this.write(() => {
-      const name = this.requireFreeChannelName(input.name, null);
-      const channel: Channel = {
-        id: newId('ch') as ChannelId,
-        name,
-        projectFolder: input.projectFolder ?? null,
-        starter: input.starter ?? null,
-        createdAt: new Date().toISOString(),
-      };
-      this.db
-        .prepare('insert into channels (id, name, project_folder, starter, created_at) values (?, ?, ?, ?, ?)')
-        .run(
-          channel.id,
-          channel.name,
-          channel.projectFolder,
-          channel.starter && JSON.stringify(channel.starter),
-          channel.createdAt,
-        );
-      this.append({ type: 'channel', channel });
-      return channel;
+      if (this.db.prepare('select 1 from meta where key = ?').get(DEFAULT_CHANNELS_SEEDED)) return [];
+      const created: Channel[] = [];
+      for (const spec of defaultChannels) {
+        const taken = this.db.prepare('select 1 from channels where name = ?').get(spec.name);
+        if (!taken) created.push(this.insertChannel(spec));
+      }
+      this.db.prepare('insert into meta (key, value) values (?, ?)').run(DEFAULT_CHANNELS_SEEDED, 'true');
+      return created;
     });
   }
 
@@ -787,6 +810,7 @@ export class Board {
   createAgent(input: CreateAgentInput): Agent {
     return this.write(() => {
       this.requireChannel(input.channelId);
+      if (input.handedOffFrom) this.requireAgent(input.handedOffFrom);
       const name = requireName(input.name, 'Agent');
       const now = new Date().toISOString();
       const id = newId('ag') as AgentId;
@@ -825,8 +849,10 @@ export class Board {
   }
 
   private noteHandOff(home: Thread, from: AgentId): void {
-    const source = this.getAgent(from);
-    const text = `Handed off from ${source ? source.name : from}.`;
+    const source = this.requireAgent(from);
+    const channel = this.getChannel(source.channelId);
+    const where = channel ? ` in #${channel.name.replace(/^#+/, '')}` : '';
+    const text = `Handed off from ${source.name}${where}.`;
     this.insertMessage(home, { kind: 'janko' }, { kind: 'note', text });
   }
 

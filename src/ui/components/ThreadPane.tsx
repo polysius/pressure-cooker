@@ -78,6 +78,7 @@ export function ThreadPane({ threadId, onStartAgent }: ThreadPaneProps) {
             agent={agent}
             channel={state.channels[agent.channelId]}
             heldDeliveries={state.heldDeliveries[agent.id] ?? 0}
+            onHandOff={onStartAgent}
           />
         )}
         {isTask(thread) && <TaskHeader thread={thread} messages={entry.items} onStartAgent={onStartAgent} />}

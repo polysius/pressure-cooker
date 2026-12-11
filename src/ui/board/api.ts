@@ -62,11 +62,19 @@ export interface AgentInput {
   model?: string;
   /** Start the Agent on this Task: it claims the Task before it gets the brief. */
   startedOnTask?: ThreadId;
+  /** Hand off: the finished Agent this one continues from. */
+  handedOffFrom?: AgentId;
 }
 
 export interface ThreadWithMessages {
   thread: Thread;
   messages: Message[];
+}
+
+/** What a Hand off form starts from: the Agent's Project folder and the files it wrote or edited. */
+export interface HandOffInfo {
+  projectFolder: string;
+  files: string[];
 }
 
 export interface TaskInput {
@@ -94,6 +102,7 @@ export const api = {
   createChannel: (input: ChannelInput) => request<Channel>('POST', '/api/channels', input),
   updateChannel: (id: ChannelId, input: ChannelInput) => request<Channel>('PATCH', `/api/channels/${id}`, input),
   createAgent: (input: AgentInput) => request<Agent>('POST', '/api/agents', input),
+  getHandOff: (id: AgentId) => request<HandOffInfo>('GET', `/api/agents/${id}/handoff`),
   stopAgent: (id: AgentId) => request<unknown>('POST', `/api/agents/${id}/stop`, {}),
   endAgent: (id: AgentId) => request<unknown>('POST', `/api/agents/${id}/end`, {}),
   createTask: (input: TaskInput) => request<ThreadWithMessages>('POST', '/api/tasks', input),

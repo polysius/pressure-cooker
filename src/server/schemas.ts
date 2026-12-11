@@ -48,6 +48,8 @@ export const createAgentBody = z
     model: nonEmpty.nullable().optional(),
     /** "Start Agent on this task": the new Agent claims this Task. */
     startedOnTask: threadIdSchema.optional(),
+    /** Hand off: the finished Agent this one continues from. Its Home thread notes it. */
+    handedOffFrom: agentIdSchema.optional(),
   })
   .strict();
 

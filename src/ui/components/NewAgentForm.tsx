@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import type { Channel, ChannelId, ThreadId } from '../../core/model';
+import type { AgentId, Channel, ChannelId, ThreadId } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
+import { composeBrief } from '../board/briefs';
 import { channelLabel } from '../board/names';
 import { sortedChannels, type BoardState } from '../board/state';
 import { Dialog } from './Dialog';
@@ -14,7 +15,7 @@ interface FormValues {
 }
 
 /** What each field holds until the Owner types over it: the Channel's Starter and Project folder, and a fresh name. */
-function defaultsFor(state: BoardState, channel: Channel | undefined, prefillBrief = ''): FormValues {
+function defaultsFor(state: BoardState, channel: Channel | undefined, prefill: AgentPrefill | undefined): FormValues {
   const base = (channel?.name ?? 'agent').replace(/^#+/, '');
   const taken = new Set(Object.values(state.agents).map((agent) => agent.name));
   let number = 1;
@@ -23,17 +24,25 @@ function defaultsFor(state: BoardState, channel: Channel | undefined, prefillBri
   const starter = channel?.starter;
   return {
     name: `${base}-${number}`,
-    projectFolder: channel?.projectFolder ?? '',
-    brief: starter ? `${starter.command} ${prefillBrief}` : prefillBrief,
+    projectFolder: prefill?.projectFolder ?? channel?.projectFolder ?? '',
+    brief: composeBrief(starter, prefill?.brief ?? ''),
     model: starter?.model ?? '',
   };
 }
 
-/** What "Start Agent on this task" fills in. The Agent claims the Task, and the Channel and brief come from it. */
+/**
+ * What "Start Agent on this task" and Hand off fill in. `brief` is what follows the Channel's Starter,
+ * so the Starter still changes with the Channel picker.
+ */
 export interface AgentPrefill {
   channelId: ChannelId;
   brief: string;
-  startedOnTask: ThreadId;
+  /** Overrides the Channel's Project folder. A Hand off keeps the folder of the Agent it comes from. */
+  projectFolder?: string;
+  /** The new Agent claims this Task. */
+  startedOnTask?: ThreadId;
+  /** The finished Agent this one continues from. */
+  handedOffFrom?: AgentId;
 }
 
 interface NewAgentFormProps {
@@ -46,7 +55,7 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
   const { state, dispatch } = useBoard();
   const channels = sortedChannels(state);
   const [channelId, setChannelId] = useState<ChannelId | null>(initialChannelId ?? channels[0]?.id ?? null);
-  const [values, setValues] = useState(() => defaultsFor(state, channelId ? state.channels[channelId] : undefined, prefill?.brief));
+  const [values, setValues] = useState(() => defaultsFor(state, channelId ? state.channels[channelId] : undefined, prefill));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,8 +64,8 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
 
   // Switching Channel updates every field the Owner has not changed, and keeps the ones they have.
   const changeChannel = (id: ChannelId) => {
-    const before = defaultsFor(state, channel, prefill?.brief);
-    const after = defaultsFor(state, state.channels[id], prefill?.brief);
+    const before = defaultsFor(state, channel, prefill);
+    const after = defaultsFor(state, state.channels[id], prefill);
     setChannelId(id);
     setValues((current) => {
       const next = { ...current };
@@ -82,6 +91,7 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
         brief: values.brief.trim(),
         model: values.model.trim() || undefined,
         startedOnTask: prefill?.startedOnTask,
+        handedOffFrom: prefill?.handedOffFrom,
       });
       dispatch({ type: 'adopt', event: { type: 'agent', agent } });
       dispatch({ type: 'open-thread', threadId: agent.homeThreadId });
@@ -97,10 +107,13 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
   return (
     <Dialog title="New Agent" onClose={onClose}>
       <form className="form" onSubmit={(event) => void submit(event)}>
-        {prefill && (
+        {prefill?.startedOnTask && (
           <p className="hint">
             This Agent starts on the Task "{state.threads[prefill.startedOnTask]?.title ?? prefill.startedOnTask}" and claims it.
           </p>
+        )}
+        {prefill?.handedOffFrom && (
+          <p className="hint">This Agent continues the work of {state.agents[prefill.handedOffFrom]?.name ?? 'another Agent'}.</p>
         )}
         <label>
           Name

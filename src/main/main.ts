@@ -19,6 +19,7 @@ function createWindow(url: string): void {
 async function start(): Promise<RunningServer> {
   const dataDir = app.getPath('userData');
   const board = openBoard(path.join(dataDir, 'board.sqlite'));
+  board.seedDefaultChannels();
   const engine = new AgentEngine({
     board,
     dataDir,

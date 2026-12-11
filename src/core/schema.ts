@@ -63,6 +63,12 @@ create table if not exists guests (
   created_at text not null
 );
 
+-- One-time facts about the Board itself, such as whether the default Channels were created.
+create table if not exists meta (
+  key text primary key,
+  value text not null
+);
+
 create table if not exists settings (
   key text primary key,
   value text not null

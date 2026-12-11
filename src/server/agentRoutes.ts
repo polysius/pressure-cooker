@@ -1,6 +1,7 @@
 // The Agent routes. Processes belong to the Agent engine, which this file reaches only through AgentControl.
 import fs from 'node:fs';
 import { type Board, BoardError } from '../core/board';
+import { filesWrittenBy } from '../core/handoff';
 import type { Agent, AgentId, ChannelId } from '../core/model';
 import { createAgentBody, patchAgentBody } from './schemas';
 import type { Handler } from './server';
@@ -55,6 +56,7 @@ export function agentRoutes(board: Board, control: AgentControl): RouteSpec[] {
           projectFolder,
           model: body.model ?? null,
           startedOnTask: body.startedOnTask,
+          handedOffFrom: body.handedOffFrom,
         });
         // The engine starts the Agent when it sees this Message's Delivery.
         board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'owner' }, body: { kind: 'text', markdown: body.brief } });
@@ -77,6 +79,16 @@ export function agentRoutes(board: Board, control: AgentControl): RouteSpec[] {
         const agent = requireAgent(ctx.params.id ?? '');
         control.end(agent.id);
         return { status: 200, body: board.getAgent(agent.id) };
+      },
+    },
+    {
+      // What the Hand off form pre-fills from: the Agent's folder and the files it wrote.
+      method: 'GET',
+      path: '/api/agents/:id/handoff',
+      handler: (ctx) => {
+        const agent = requireAgent(ctx.params.id ?? '');
+        const files = filesWrittenBy(board.listMessages(agent.homeThreadId));
+        return { status: 200, body: { projectFolder: agent.projectFolder, files } };
       },
     },
     {

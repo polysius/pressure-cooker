@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import type { Agent, Channel } from '../../core/model';
+import { handOffBody, handOffTarget } from '../board/briefs';
 import { api, describeError } from '../board/api';
+import { useBoard } from '../board/BoardProvider';
 import { channelLabel } from '../board/names';
+import { sortedChannels } from '../board/state';
+import type { AgentPrefill } from './NewAgentForm';
 import { StatusDot, statusLabel } from './StatusDot';
 
 const MODEL_CHOICES = ['opus', 'sonnet', 'haiku'];
@@ -12,10 +16,12 @@ interface AgentControlsProps {
   agent: Agent;
   channel: Channel | undefined;
   heldDeliveries: number;
+  onHandOff: (prefill: AgentPrefill) => void;
 }
 
-/** The Home thread header's Agent half: status, model, Project folder, Channel, Stop, End. */
-export function AgentControls({ agent, channel, heldDeliveries }: AgentControlsProps) {
+/** The Home thread header's Agent half: status, model, Project folder, Channel, Stop, End, Hand off. */
+export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: AgentControlsProps) {
+  const { state } = useBoard();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -29,6 +35,19 @@ export function AgentControls({ agent, channel, heldDeliveries }: AgentControlsP
     } finally {
       setBusy(false);
     }
+  };
+
+  // The files come from the server, which has the Agent's tool calls, so the form opens once they are known.
+  const handOff = async () => {
+    if (!channel) return;
+    const info = await api.getHandOff(agent.id);
+    const target = handOffTarget(sortedChannels(state), channel);
+    onHandOff({
+      channelId: target.id,
+      brief: handOffBody(agent.name, channel, info.files),
+      projectFolder: info.projectFolder,
+      handedOffFrom: agent.id,
+    });
   };
 
   return (
@@ -52,6 +71,9 @@ export function AgentControls({ agent, channel, heldDeliveries }: AgentControlsP
         )}
         {agent.status !== 'ended' && (
           <button type="button" disabled={busy} onClick={() => void run(() => api.endAgent(agent.id))}>End</button>
+        )}
+        {agent.status !== 'working' && channel && (
+          <button type="button" disabled={busy} onClick={() => void run(handOff)}>Hand off</button>
         )}
         <ModelPicker key={agent.model ?? DEFAULT_MODEL} agent={agent} busy={busy} run={run} />
       </div>
