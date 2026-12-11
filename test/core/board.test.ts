@@ -663,7 +663,7 @@ describe('the Inbox', () => {
   it('accepts a Handle that starts with @ and has no spaces, and refuses the rest', () => {
     const board = newBoard();
     expect(board.getSettings().handle).toBe('@owner');
-    for (const bad of ['owner', '@', '@two words', '@own!er', '', ' @owner']) {
+    for (const bad of ['owner', '@', '@two words', '@own!er', '', ' @owner', '@.', '@-', '@...', '@owner.', '@-owner']) {
       expect(() => board.updateSettings({ handle: bad }), bad).toThrow();
     }
     expect(board.updateSettings({ handle: '@the.boss-1_x' }).handle).toBe('@the.boss-1_x');

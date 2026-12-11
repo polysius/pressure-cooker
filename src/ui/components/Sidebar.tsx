@@ -24,6 +24,11 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onSettings
     return (
       <nav className="sidebar sidebar-rail" aria-label="Inbox, Channels and Active Threads">
         <button type="button" className="quiet pane-toggle" aria-label="Expand sidebar" title="Expand sidebar" onClick={onToggleCollapsed}>»</button>
+        {inbox.length > 0 && (
+          <span className="rail-count" title={`${inbox.length} in your Inbox`} aria-label={`${inbox.length} in your Inbox`}>
+            {inbox.length}
+          </span>
+        )}
       </nav>
     );
   }

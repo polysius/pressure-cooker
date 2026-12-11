@@ -59,6 +59,11 @@ describe('mentionsHandle', () => {
     ['a dot in the Handle is not any character', 'ping @theXboss now', '@the.boss', false],
     ['a Handle with regex characters', 'ping @a+b now', '@a+b', true],
     ['a Handle with a dash', 'ping @big-boss.', '@big-boss', true],
+    ['inside a fenced code block', 'Here:\n```\nnotify("@owner")\n```\nDone.', '@owner', false],
+    ['inside inline code', 'Write `@owner` to ping', '@owner', false],
+    ['in prose next to code', 'Run `npm test`, @owner', '@owner', true],
+    ['inside a link', 'see https://example.com/@owner', '@owner', false],
+    ['followed by a letter beyond ASCII', 'ask @owneré', '@owner', false],
   ])('%s', (_name, markdown, handle, expected) => {
     expect(mentionsHandle(markdown, handle)).toBe(expected);
   });

@@ -24,9 +24,18 @@ export function inboxItems(threads: readonly Thread[]): InboxItem[] {
   return items.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 }
 
-/** Whether the Message writes the Handle as a whole word, ignoring case: `@owner,` does and `@owners` does not. */
+/**
+ * Whether the Message writes the Handle as a whole word, ignoring case: `@owner,` does and `@owners` does not.
+ * Code is not prose, so the Handle inside a fenced block or inline code doesn't count, nor does one inside a link.
+ */
 export function mentionsHandle(markdown: string, handle: string): boolean {
   const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // A Handle may contain `.` and `-`, so a trailing `.` ends a sentence but `.x` continues the word.
-  return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`, 'i').test(markdown);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_/])${escaped}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_-])`, 'iu');
+  return pattern.test(withoutCode(markdown));
+}
+
+/** The Message without fenced code blocks and inline code spans. */
+function withoutCode(markdown: string): string {
+  return markdown.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, ' ').replace(/`[^`\n]*`/g, ' ');
 }

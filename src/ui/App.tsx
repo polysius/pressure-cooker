@@ -145,17 +145,26 @@ function Layout() {
  * Thread has an open item. It runs when a Thread opens, an item appears, the window regains focus or the pane expands.
  */
 function useMarkSeen(openThreadId: ThreadId | null, threadPaneCollapsed: boolean, threads: Record<string, Thread>) {
-  const hasItem = openThreadId !== null && threads[openThreadId] !== undefined && inboxItems([threads[openThreadId]]).length > 0;
+  const openThread = openThreadId === null ? undefined : threads[openThreadId];
+  const items = openThread ? inboxItems([openThread]) : [];
+  // The times of the open Thread's items, so a new item triggers a check even when one was already open.
+  const itemKey = items.map((item) => item.at).join(' ');
   const check = useRef(() => {});
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
   check.current = () => {
-    const openItemThreadIds = new Set(hasItem && openThreadId ? [openThreadId] : []);
-    if (shouldMarkSeen({ openThreadId, threadPaneCollapsed, windowFocused: document.hasFocus(), openItemThreadIds })) {
-      // A failed call leaves the item open. The next trigger tries again.
-      void api.markSeen(openThreadId as ThreadId).catch(() => {});
-    }
+    const openItemThreadIds = new Set(items.length > 0 && openThreadId ? [openThreadId] : []);
+    if (!shouldMarkSeen({ openThreadId, threadPaneCollapsed, windowFocused: document.hasFocus(), openItemThreadIds })) return;
+    void api.markSeen(openThreadId as ThreadId).catch(() => {
+      // Try once more shortly, while the Owner may still be looking at the Thread.
+      if (retry.current) clearTimeout(retry.current);
+      retry.current = setTimeout(() => check.current(), 3000);
+    });
   };
 
-  useEffect(() => check.current(), [openThreadId, threadPaneCollapsed, hasItem]);
+  useEffect(() => check.current(), [openThreadId, threadPaneCollapsed, itemKey]);
+  useEffect(() => () => {
+    if (retry.current) clearTimeout(retry.current);
+  }, []);
   useEffect(() => {
     const onFocus = () => check.current();
     window.addEventListener('focus', onFocus);

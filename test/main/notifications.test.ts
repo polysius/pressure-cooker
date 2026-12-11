@@ -174,6 +174,23 @@ describe('watchBoard', () => {
     stop();
   });
 
+  it('lets only this turn\'s text silence the idle notification, so an earlier Mention never hides a later turn', () => {
+    const { board, agent, shown } = setup();
+    const stop = watchBoard(board, (n) => shown.push(n));
+    board.setAgentStatus(agent.id, 'working');
+    board.postMessage({ threadId: agent.threadId, author: { kind: 'agent', agentId: agent.id }, body: { kind: 'text', markdown: 'Which one, @owner?' } });
+    board.setAgentStatus(agent.id, 'idle');
+
+    // The Owner answers, and the next turn ends with no text from the Agent, such as when claude fails to start.
+    board.postMessage({ threadId: agent.threadId, author: { kind: 'owner' }, body: { kind: 'text', markdown: 'The first.' } });
+    board.setAgentStatus(agent.id, 'working');
+    board.postMessage({ threadId: agent.threadId, author: { kind: 'app' }, body: { kind: 'notice', text: 'Could not start claude.' } });
+    board.setAgentStatus(agent.id, 'idle');
+
+    expect(shown.map((n) => n.body)).toEqual(['Which one, @owner?', 'Finished working.']);
+    stop();
+  });
+
   it('notifies a Mention an Agent writes in another Thread under that Thread\'s title', () => {
     const { board, channel, agent, shown } = setup();
     const other = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'A plain Note' });

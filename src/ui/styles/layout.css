@@ -419,3 +419,16 @@
   border-radius: 50%;
   background: var(--accent);
 }
+
+/* The Inbox count stays in sight when the sidebar is a rail. */
+.rail-count {
+  margin-top: var(--space-2);
+  min-width: 20px;
+  padding: 0 var(--space-1);
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+}
