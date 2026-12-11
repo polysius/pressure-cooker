@@ -84,6 +84,41 @@ describe('POST /api/agents', () => {
   });
 });
 
+describe('Hand off', () => {
+  const tool = (name: string, input: unknown) => ({ kind: 'tool' as const, toolUseId: name, name, input, output: 'ok', isError: false });
+
+  it('lists the files the Agent wrote, and its folder', async () => {
+    const first = (await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'x' })).json;
+    const author = { kind: 'agent' as const, agentId: first.id as AgentId };
+    board.postMessage({ threadId: first.homeThreadId, author, body: tool('Write', { file_path: 'docs/a.md' }) });
+    board.postMessage({ threadId: first.homeThreadId, author, body: tool('Read', { file_path: 'docs/not-written.md' }) });
+    board.postMessage({ threadId: first.homeThreadId, author, body: tool('Edit', { file_path: 'docs/b.md' }) });
+
+    const { status, json } = await call('GET', `/api/agents/${first.id}/handoff`);
+    expect(status).toBe(200);
+    expect(json).toEqual({ projectFolder: folder, files: ['docs/a.md', 'docs/b.md'] });
+    expect((await call('GET', '/api/agents/ag_nope/handoff')).status).toBe(404);
+  });
+
+  it('notes the hand-off in the new Home thread ahead of the brief', async () => {
+    const first = (await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'x' })).json;
+    const second = await call('POST', '/api/agents', { name: 'bob', channelId: channel.id, brief: 'Carry on', handedOffFrom: first.id });
+
+    expect(second.status).toBe(201);
+    expect(second.json.handedOffFrom).toBe(first.id);
+    expect(board.listMessages(second.json.homeThreadId).map((m) => m.body)).toEqual([
+      { kind: 'note', text: 'Handed off from ada in #build.' },
+      { kind: 'text', markdown: 'Carry on' },
+    ]);
+  });
+
+  it('answers 404 for a source Agent that does not exist, and starts nothing', async () => {
+    const { status } = await call('POST', '/api/agents', { name: 'bob', channelId: channel.id, brief: 'x', handedOffFrom: 'ag_nope' });
+    expect(status).toBe(404);
+    expect(board.listAgents()).toEqual([]);
+  });
+});
+
 describe('stop, end and model', () => {
   async function newAgent() {
     return (await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'x' })).json;

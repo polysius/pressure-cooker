@@ -1,5 +1,6 @@
 // How the MCP tools word what they return: compact text with names instead of ids, except where an id is needed to act.
 import type { Author } from '../core/model';
+import { describeStatus } from '../core/tasks';
 import type { BoardView, Channel, Message, Thread } from './api-client';
 
 export function authorName(author: Author, board: BoardView): string {
@@ -99,6 +100,36 @@ export function formatNewMessages(
 
 export function cursorLine(cursor: number): string {
   return `Cursor: ${cursor}. Pass it as \`after\` to wait_for_messages to continue without missing anything.`;
+}
+
+/** "Ready", "Claimed by ada", "Blocked by ada: need the API key", "Failed: tests will not pass". */
+function stateText(thread: Thread, board: BoardView): string {
+  if (!thread.task) return 'not a Task';
+  const { status } = thread.task;
+  const agentName = (id: string) => board.agents.find((a) => a.id === id)?.name ?? id;
+  const words = describeStatus(status, agentName);
+  if (status.state === 'blocked') return `${words}: ${status.reason}`;
+  if (status.state === 'failed' && status.reason) return `${words}: ${status.reason}`;
+  return words;
+}
+
+/** One Task on one line: its id, state, title, Labels, Assignee and the state of each Dependency. */
+export function formatTaskLine(task: Thread, board: BoardView): string {
+  const parts = [`${task.id}  [${stateText(task, board)}]  "${task.title}"`];
+  if (Object.keys(task.labels).length > 0) parts.push(labelList(task).trim());
+  const assignee = task.task?.assignee;
+  if (assignee) parts.push(`assignee: ${board.agents.find((a) => a.id === assignee)?.name ?? assignee}`);
+  const dependencies = (task.task?.dependsOn ?? []).map((id) => {
+    const dependency = board.threads.find((t) => t.id === id);
+    return `${id} (${dependency ? stateText(dependency, board) : 'unknown'})`;
+  });
+  if (dependencies.length > 0) parts.push(`depends on: ${dependencies.join(', ')}`);
+  return parts.join('  ');
+}
+
+export function formatTasks(tasks: readonly Thread[], board: BoardView): string {
+  if (tasks.length === 0) return 'No matching Tasks.';
+  return [`${tasks.length} Task${tasks.length === 1 ? '' : 's'}, oldest first:`, ...tasks.map((t) => formatTaskLine(t, board))].join('\n');
 }
 
 export function formatLabels(thread: Thread): string {

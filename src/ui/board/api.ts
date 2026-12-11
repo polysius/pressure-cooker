@@ -62,12 +62,34 @@ export interface AgentInput {
   projectFolder?: string;
   brief: string;
   model?: string;
+  /** Start the Agent on this Task: it claims the Task before it gets the brief. */
+  startedOnTask?: ThreadId;
+  /** Hand off: the finished Agent this one continues from. */
+  handedOffFrom?: AgentId;
 }
 
 export interface ThreadWithMessages {
   thread: Thread;
   messages: Message[];
 }
+
+/** What a Hand off form starts from: the Agent's Project folder and the files it wrote or edited. */
+export interface HandOffInfo {
+  projectFolder: string;
+  files: string[];
+}
+
+export interface TaskInput {
+  channelId: ChannelId;
+  title: string;
+  markdown?: string;
+  labels?: Labels;
+  dependsOn?: ThreadId[];
+  assignee?: AgentId | null;
+}
+
+/** The Task actions the Owner can take. Claiming, failing, blocking and releasing belong to Agents. */
+export type OwnerTaskAction = 'unblock' | 'complete' | 'cancel' | 'reopen';
 
 export const api = {
   getState: () => request<Snapshot>('GET', '/api/state'),
@@ -82,8 +104,13 @@ export const api = {
   createChannel: (input: ChannelInput) => request<Channel>('POST', '/api/channels', input),
   updateChannel: (id: ChannelId, input: ChannelInput) => request<Channel>('PATCH', `/api/channels/${id}`, input),
   createAgent: (input: AgentInput) => request<Agent>('POST', '/api/agents', input),
+  getHandOff: (id: AgentId) => request<HandOffInfo>('GET', `/api/agents/${id}/handoff`),
   stopAgent: (id: AgentId) => request<unknown>('POST', `/api/agents/${id}/stop`, {}),
   endAgent: (id: AgentId) => request<unknown>('POST', `/api/agents/${id}/end`, {}),
+  createTask: (input: TaskInput) => request<ThreadWithMessages>('POST', '/api/tasks', input),
+  makeTask: (threadId: ThreadId) => request<ThreadWithMessages>('POST', `/api/threads/${threadId}/task`, {}),
+  taskAction: (taskId: ThreadId, action: OwnerTaskAction) => request<Thread>('POST', `/api/tasks/${taskId}/${action}`, {}),
+  setAssignee: (taskId: ThreadId, assignee: AgentId | null) => request<Thread>('PATCH', `/api/tasks/${taskId}`, { assignee }),
   setAgentModel: (id: AgentId, model: string | null) => request<Agent>('PATCH', `/api/agents/${id}`, { model }),
 };
 

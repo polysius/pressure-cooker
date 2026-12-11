@@ -90,6 +90,21 @@ function requireText(row: Row, column: string): string {
   return value;
 }
 
+/** The task columns of a thread row for a status. Writing all four at once means no stale holder or reason survives a change. */
+export function taskStatusColumns(status: TaskStatus): {
+  taskState: string;
+  claimedBy: string | null;
+  blockedReason: string | null;
+  failedReason: string | null;
+} {
+  return {
+    taskState: status.state,
+    claimedBy: status.state === 'claimed' || status.state === 'blocked' ? status.claimedBy : null,
+    blockedReason: status.state === 'blocked' ? status.reason : null,
+    failedReason: status.state === 'failed' ? status.reason : null,
+  };
+}
+
 export function threadFromRow(row: Row, dependsOn: readonly ThreadId[]): Thread {
   const base = {
     id: threadIdSchema.parse(text(row, 'id')),

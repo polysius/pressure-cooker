@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useReducer, useRef, type Dispatch, type ReactNode } from 'react';
 import type { LoggedEvent } from '../../core/model';
 import { api } from './api';
+import { hashForThread, threadIdFromHash } from './route';
 import { initialState, reducer, type Action, type BoardState } from './state';
 
 const RETRY_MS = 1500;
@@ -20,9 +21,33 @@ export function useBoard(): BoardContextValue {
 }
 
 export function BoardProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(reducer, initialState);
+  // A reload keeps the open Thread because the hash names it.
+  const [state, dispatch] = useReducer(reducer, initialState, (initial) => ({
+    ...initial,
+    openThreadId: threadIdFromHash(location.hash),
+  }));
   const lastSeq = useRef(state.lastSeq);
   lastSeq.current = state.lastSeq;
+
+  // Following the hash is how a notification click, or a pasted link, opens a Thread.
+  useEffect(() => {
+    const follow = () => {
+      const threadId = threadIdFromHash(location.hash);
+      if (threadId) dispatch({ type: 'open-thread', threadId });
+    };
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, []);
+
+  // The other direction: opening or closing a Thread in the UI updates the hash.
+  useEffect(() => {
+    if (state.openThreadId) {
+      const hash = hashForThread(state.openThreadId);
+      if (location.hash !== hash) location.hash = hash;
+    } else if (location.hash !== '') {
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  }, [state.openThreadId]);
 
   useEffect(() => {
     let stopped = false;

@@ -9,6 +9,7 @@ import type { Agent, AgentStatus, Channel, Message } from '../../src/core/model'
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
 import { AgentRunner } from '../../src/engine/agent-runner';
 import { AgentEngine } from '../../src/engine/engine';
+import { buildSystemPrompt } from '../../src/engine/system-prompt';
 
 const fakeClaude = path.join(import.meta.dirname, '..', 'fake-claude.mjs');
 
@@ -520,6 +521,40 @@ describe('End and waking', () => {
     await pause(500);
     expect(h.starts()).toHaveLength(1);
     expect(h.status(agent)).toBe('ended');
+  });
+
+  it('End releases the Agent\'s Claims, so another Agent can take the Task', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const task = h.board.createTask({ channelId: h.channel.id, author: { kind: 'owner' }, title: 'Fix it', markdown: 'Fix it' });
+    h.board.claimTask(task.id, { kind: 'agent', agentId: agent.id });
+
+    h.engine.end(agent.id);
+
+    expect(h.status(agent)).toBe('ended');
+    expect(h.board.getThread(task.id)).toMatchObject({ task: { status: { state: 'ready' } } });
+    const noteTexts = h.board.listMessages(task.id).flatMap((m) => (m.body.kind === 'note' ? [m.body.text] : []));
+    expect(noteTexts).toEqual(['ada claimed this Task.', 'ada was Ended, so this Task was released.']);
+  });
+
+  it('delivers a Message in a Task thread to the Agent that holds the Claim', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const task = h.board.createTask({ channelId: h.channel.id, author: { kind: 'owner' }, title: 'Fix it', markdown: 'Fix it' });
+    h.board.claimTask(task.id, { kind: 'agent', agentId: agent.id });
+
+    h.board.postMessage({ threadId: task.id, author: { kind: 'owner' }, body: { kind: 'text', markdown: 'use the v2 API' } });
+
+    await until(() => h.stdin().some((entry) => entry.line?.includes('use the v2 API')), 'the Task Message to reach claude');
+  });
+
+  it('tells an Agent started on a Task which Task it holds', () => {
+    const h = setup({ start: false });
+    const task = h.board.createTask({ channelId: h.channel.id, author: { kind: 'owner' }, title: 'Fix it', markdown: 'Fix it' });
+    const agent = h.board.createAgent({ name: 'ada', channelId: h.channel.id, projectFolder: h.folder, model: null, startedOnTask: task.id });
+    const prompt = buildSystemPrompt(agent, h.channel);
+    expect(prompt).toContain(`thread ${task.id}`);
+    expect(prompt).toContain('complete_task');
   });
 
   it('stops the process after the idle timeout and resumes the same session on the next Message', async () => {

@@ -271,7 +271,7 @@ describe('Guests', () => {
     expect(board.listThreads(channel.id).find((t) => t.title === 'Sneaky')).toMatchObject({ labels: {}, createdBy: { kind: 'guest' } });
   });
 
-  it('can read and post but is not offered set_labels', async () => {
+  it('can read and post but is not offered set_labels or any Task tool', async () => {
     const guest = await guestClient('visitor');
     const agent = await asAgent(newAgent('ada'));
 
@@ -279,7 +279,8 @@ describe('Guests', () => {
     const agentTools = (await agent.listTools()).tools.map((t) => t.name).sort();
 
     expect(guestTools).toEqual(['list_channels', 'list_threads', 'post', 'read_messages', 'reply', 'wait_for_messages']);
-    expect(agentTools).toEqual([...guestTools, 'set_labels'].sort());
+    const taskTools = ['create_tasks', 'list_tasks', 'claim_task', 'complete_task', 'fail_task', 'block_task', 'release_task'];
+    expect(agentTools).toEqual([...guestTools, 'set_labels', ...taskTools].sort());
   });
 });
 
