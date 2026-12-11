@@ -25,7 +25,11 @@ function recordedTurns(name: string): ClaudeOutput[][] {
   return turns.filter((turn) => turn.length > 0);
 }
 
-const kinds = (turn: ClaudeOutput[]) => turn.map((o) => (o.kind === 'tool-result' || o.kind === 'turn-ended' ? `${o.kind}:${o.isError}` : o.kind));
+const kinds = (turn: ClaudeOutput[]) =>
+  turn.map((o) => {
+    if (o.kind === 'tool-result' || o.kind === 'turn-ended') return `${o.kind}:${o.isError}`;
+    return o.kind === 'background-tasks' ? `${o.kind}:${o.tasks.length}` : o.kind;
+  });
 
 const running: ReturnType<typeof spawn>[] = [];
 afterEach(() => {
@@ -120,6 +124,17 @@ describe('fake claude matches the real recordings', () => {
     await fake.waitUntil(fake.turnsEnded(2));
     expect(kinds(fake.turn(0))).toEqual(kinds(interruptedWithQueued ?? []));
     expect(kinds(fake.turn(1))).toEqual(kinds(answeredAfterInterrupt ?? []));
+  });
+
+  test('a background subagent: the turn ends while it runs, and claude starts a turn of its own when it finishes', async () => {
+    const [launching, finishing] = recordedTurns('background-subagent');
+    const fake = startFake();
+    fake.say('[bg 300] start a subagent');
+    // The wake turn has no message on stdin, so it must come without us writing anything more.
+    await fake.waitUntil(fake.turnsEnded(2));
+    expect(kinds(fake.turn(0))).toEqual(kinds(launching ?? []));
+    expect(kinds(fake.turn(1))).toEqual(kinds(finishing ?? []));
+    expect(fake.turn(0).find((o) => o.kind === 'background-tasks')).toMatchObject({ tasks: [{ description: expect.any(String) }] });
   });
 
   test('a missing sign-in', async () => {

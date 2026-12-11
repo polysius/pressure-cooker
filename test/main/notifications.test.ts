@@ -13,6 +13,7 @@ const agent = (status: Agent['status']): Agent => ({
   projectFolder: 'C:\\code',
   model: null, effort: null,
   sessionId: null,
+  backgroundTasks: 0,
   status,
   handedOffFrom: null,
   startedOnTask: null,

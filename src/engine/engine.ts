@@ -56,8 +56,9 @@ export class AgentEngine {
     for (const message of this.board.listOpenToolCalls()) {
       this.board.updateToolCall({ messageId: message.id, output: TOOL_STOPPED_OUTPUT, isError: true });
     }
-    // An Agent left Working was cut off when the last run ended.
+    // An Agent left Working was cut off when the last run ended, and its background tasks died with its process.
     for (const agent of this.board.listAgents()) {
+      this.board.setAgentBackgroundTasks(agent.id, 0);
       if (agent.status === 'working') this.board.setAgentStatus(agent.id, 'idle');
     }
     this.unsubscribe = this.board.subscribe((event) => this.onBoardEvent(event));

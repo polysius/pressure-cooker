@@ -15,3 +15,4 @@ The Owner's Claude plan offers no API keys. The Agent SDK docs direct apps to AP
 
 - The stdin message format is the one the Agent SDK uses, and it's documented only through the SDK. A Claude Code update could change it, so the engine should keep that format in one small, well-tested place.
 - Agent sessions don't appear in the `claude --resume` picker, but they can still be resumed there by session ID.
+- A turn can end while background subagents still run, and claude starts a turn of its own when they finish. The engine tracks the process's `background_tasks_changed` list and keeps the Agent Working until it is empty, because the idle timeout would kill the subagents and an early Idle would notify the Owner too soon.

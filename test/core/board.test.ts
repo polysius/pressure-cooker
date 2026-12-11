@@ -226,6 +226,20 @@ describe('agents', () => {
     expect(board.eventsSince(0).filter((e) => e.event.type === 'agent')).toHaveLength(4);
   });
 
+  it('announces the count of background tasks only when it changes', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    expect(agent.backgroundTasks).toBe(0);
+    const before = board.eventsSince(0).length;
+
+    board.setAgentBackgroundTasks(agent.id, 0);
+    expect(board.eventsSince(0)).toHaveLength(before);
+    board.setAgentBackgroundTasks(agent.id, 2);
+    board.setAgentBackgroundTasks(agent.id, 2);
+    expect(board.eventsSince(0)).toHaveLength(before + 1);
+    expect(board.getAgent(agent.id)?.backgroundTasks).toBe(2);
+  });
+
   it('notes a hand-off in the new Agent\'s Home thread', () => {
     const { board, channel } = newBoardWithChannel();
     const first = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });

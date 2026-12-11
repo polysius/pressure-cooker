@@ -2,7 +2,8 @@
 // The fixtures are the oracle for src/engine/protocol.ts and for test/fake-claude.mjs (see ADR 0002:
 // the stdin format is documented only through the Agent SDK, so re-record after a Claude Code update).
 //
-// Usage: node scripts/record-claude-fixtures.mjs
+// Usage: node scripts/record-claude-fixtures.mjs [background-subagent]
+// With a scenario name it records only that scenario, so one fixture can be refreshed without rewriting the others.
 // It runs on the Owner's own login with haiku and sonnet and costs a few cents of plan usage.
 // Recordings keep only the lines and fields the engine reads, because the raw output holds local paths,
 // plugin and MCP server lists, usage data and hook output.
@@ -28,7 +29,14 @@ function cleanEnv(extra = {}) {
 const pick = (object, keys) => Object.fromEntries(keys.filter((k) => k in object).map((k) => [k, object[k]]));
 
 const keepers = {
-  system: (m) => (m.subtype === 'init' ? pick(m, ['type', 'subtype', 'session_id', 'model', 'permissionMode']) : null),
+  system: (m) => {
+    if (m.subtype === 'init') return pick(m, ['type', 'subtype', 'session_id', 'model', 'permissionMode']);
+    // The list of running background tasks. Only the ids and descriptions are kept, as the raw lines hold local details.
+    if (m.subtype === 'background_tasks_changed') {
+      return { type: m.type, subtype: m.subtype, tasks: m.tasks.map((task) => pick(task, ['task_id', 'description'])) };
+    }
+    return null;
+  },
   assistant: (m) => ({ ...pick(m, ['type', 'session_id', 'parent_tool_use_id', 'error']), message: pick(m.message, ['role', 'content']) }),
   // isReplay marks the echo of a message read from stdin (--replay-user-messages): claude's acknowledgment.
   user: (m) => ({ ...pick(m, ['type', 'session_id', 'parent_tool_use_id', 'isReplay']), message: m.message }),
@@ -36,8 +44,9 @@ const keepers = {
   control_response: (m) => m,
 };
 
-function startSession({ name, model, resume, env }) {
+function startSession({ name, model, effort, resume, env }) {
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages', '--model', model, '--permission-mode', 'bypassPermissions'];
+  if (effort) args.push('--effort', effort);
   if (resume) args.push('--resume', resume);
   const child = spawn(claudeCommand, args, { cwd: workDir, env, stdio: ['pipe', 'pipe', 'ignore'] });
   const lines = [];
@@ -99,6 +108,24 @@ function startSession({ name, model, resume, env }) {
 const isResult = (m) => m.type === 'result';
 const isToolUse = (m) => m.type === 'assistant' && m.message.content.some((c) => c.type === 'tool_use');
 
+// A background subagent: the turn ends while it runs, and claude starts a turn of its own when it finishes.
+async function recordBackgroundSubagent() {
+  const session = startSession({ name: 'background-subagent', model: 'sonnet', effort: 'low', env: cleanEnv() });
+  session.say(
+    'Start one background subagent with the Agent tool (subagent_type general-purpose, run_in_background true) whose whole job is to run the Bash command `sleep 20` and then reply SUBDONE. As soon as it is launched, reply STARTED and end your turn. When it finishes, reply FINISHED.',
+  );
+  await session.waitFor(isResult, 120_000);
+  // The turn that claude starts on its own when the subagent is done.
+  await session.waitForOrNull(isResult, 120_000);
+  await session.finish();
+}
+
+if (process.argv[2] === 'background-subagent') {
+  await recordBackgroundSubagent();
+  fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  process.exit(0);
+}
+
 // One turn, a message written mid-turn, an interrupt that keeps the process alive.
 const basic = startSession({ name: 'basic', model: 'haiku', env: cleanEnv() });
 basic.say('Reply with exactly: PONG');
@@ -145,6 +172,8 @@ const signedOut = startSession({ name: 'signed-out', model: 'haiku', env: cleanE
 signedOut.say('hi');
 await signedOut.waitFor(isResult, 30_000);
 await signedOut.finish();
+
+await recordBackgroundSubagent();
 
 fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 fs.rmSync(emptyConfig, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
