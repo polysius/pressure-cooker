@@ -20,6 +20,8 @@ export interface Snapshot {
   agents: Agent[];
   guests: Guest[];
   settings: Settings;
+  /** Deliveries the loop guard holds, by Agent id. Only Agents with some held are listed. */
+  heldDeliveries: Record<string, number>;
   seq: Seq;
 }
 

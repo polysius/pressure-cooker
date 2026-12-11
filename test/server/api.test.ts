@@ -51,7 +51,7 @@ describe('basics', () => {
     const { status, json } = await call('GET', '/api/state');
     expect(status).toBe(200);
     expect(json.channels).toEqual([channel]);
-    expect(json).toMatchObject({ threads: [], agents: [], guests: [], settings: { loopLimit: 20 }, seq: 1 });
+    expect(json).toMatchObject({ threads: [], agents: [], guests: [], settings: { loopLimit: 20 }, heldDeliveries: {}, seq: 1 });
   });
 
   it('answers 404 for an unknown endpoint and 405 for a wrong method', async () => {

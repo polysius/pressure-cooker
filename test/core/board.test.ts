@@ -252,6 +252,7 @@ describe('snapshot', () => {
     expect(snapshot.guests).toEqual([guest]);
     expect(snapshot.threads.map((t) => t.id)).toEqual([agent.homeThreadId]);
     expect(snapshot.settings).toEqual(defaultSettings);
+    expect(snapshot.heldDeliveries).toEqual({});
     expect(snapshot.seq).toBe(board.latestSeq());
     expect(snapshot.seq).toBe(board.eventsSince(0).at(-1)?.seq);
   });
