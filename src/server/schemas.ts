@@ -37,6 +37,19 @@ export const registerGuestBody = z.object({ name: nonEmpty }).strict();
 
 export const settingsPatchBody = settingsSchema.partial().strict();
 
+export const createAgentBody = z
+  .object({
+    name: nonEmpty,
+    channelId: channelIdSchema,
+    projectFolder: nonEmpty.optional(),
+    brief: nonEmpty,
+    model: nonEmpty.nullable().optional(),
+  })
+  .strict();
+
+/** A null model means the Owner's Claude Code default. */
+export const patchAgentBody = z.object({ model: nonEmpty.nullable() }).strict();
+
 export const MAX_WAIT_MS = 60_000;
 
 export const eventsQuery = z.object({

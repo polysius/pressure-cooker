@@ -8,6 +8,7 @@
 //   [edit <path>]    an Edit tool call for <path>
 //   [signed-out]     answer like a claude with no sign-in
 //   [exit <code>]    exit at once with <code>
+//   [deaf]           ignore an interrupt during this turn, to test Stop's fallback of killing the process
 // The reply is "ok: <message>", plus " | also: <message>" for each message written mid-turn.
 //
 // FAKE_CLAUDE_LOG=<file> appends one JSON line when the process starts (argv, cwd, the names of
@@ -51,7 +52,7 @@ let currentTurn = null;
 const inbox = [];
 
 async function runTurn(text) {
-  const turn = { midTurn: [], abort: new AbortController() };
+  const turn = { midTurn: [], abort: new AbortController(), deaf: text.includes('[deaf]') };
   currentTurn = turn;
   emit({ type: 'system', subtype: 'init', session_id: sessionId, model, permissionMode });
 
@@ -108,6 +109,7 @@ input.on('line', (line) => {
   log({ kind: 'stdin', line });
   const message = JSON.parse(line);
   if (message.type === 'control_request' && message.request?.subtype === 'interrupt') {
+    if (currentTurn?.deaf) return;
     emit({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { still_queued: [] } } });
     currentTurn?.abort.abort();
     return;
