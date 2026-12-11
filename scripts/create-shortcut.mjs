@@ -22,7 +22,8 @@ const createShortcut = `
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut($env:JANKO_LNK_PATH)
 $link.TargetPath = Join-Path $env:SystemRoot 'System32\\wscript.exe'
-$link.Arguments = '//B "' + $env:JANKO_LAUNCHER + '"'
+# No //B: batch mode silences MsgBox, and the launcher needs its error boxes. wscript opens no console anyway.
+$link.Arguments = '"' + $env:JANKO_LAUNCHER + '"'
 $link.WorkingDirectory = $env:JANKO_REPO
 $link.IconLocation = $env:JANKO_ICON
 $link.Description = 'Open Janko with the latest code'
