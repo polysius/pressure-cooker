@@ -5,6 +5,7 @@ import { useBoard } from '../board/BoardProvider';
 import { followDefaults, type ComposerChoice } from '../board/composerChoice';
 import { modelFromChoice, type ModelChoice } from '../board/modelChoice';
 import { authorName, channelLabel, formatTime } from '../board/names';
+import { inboxItems } from '../board/inbox';
 import { agentOfThread, threadsInChannel } from '../board/state';
 import { Composer } from './Composer';
 import { EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
@@ -81,6 +82,7 @@ export function ChannelPane({ channel, onEdit }: ChannelPaneProps) {
 function ThreadRow({ thread }: { thread: Thread }) {
   const { state, dispatch } = useBoard();
   const agent = agentOfThread(thread, state.agents);
+  const needsOwner = inboxItems([thread]).length > 0;
   return (
     <button
       type="button"
@@ -91,6 +93,7 @@ function ThreadRow({ thread }: { thread: Thread }) {
       <span className="thread-title">
         {agent && <StatusDot status={agent.status} />}
         {thread.title}
+        {needsOwner && <span className="inbox-dot" role="img" aria-label="Needs you" title="Needs you" />}
       </span>
       <LabelChips labels={thread.labels} />
       <span className="thread-meta">
