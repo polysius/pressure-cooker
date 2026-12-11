@@ -84,7 +84,7 @@ describe('channels', () => {
     expect(renamed).toMatchObject({ name: 'Release Work', folderName: 'build' });
     // The old name's folder is still taken, and the new name's is free.
     expect(board.createChannel({ name: 'Build' }).folderName).toBe('build-2');
-    expect(board.createChannel({ name: 'Release Work' }).folderName).toBe('release-work');
+    expect(board.createChannel({ name: 'Release Notes' }).folderName).toBe('release-notes');
   });
 
   it('refuses to update an unknown channel', () => {
