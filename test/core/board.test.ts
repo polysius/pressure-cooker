@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BoardError, openBoard } from '../../src/core/board';
-import { defaultSettings, type LoggedEvent } from '../../src/core/model';
+import { defaultSettings, type AgentId, type LoggedEvent } from '../../src/core/model';
 import { newBoardWithChannel, owner } from './helpers';
 
 describe('event log', () => {
@@ -229,7 +229,50 @@ describe('agents', () => {
     const first = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
     const second = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, handedOffFrom: first.id });
     expect(second.handedOffFrom).toBe(first.id);
-    expect(board.listMessages(second.homeThreadId)).toMatchObject([{ body: { kind: 'note', text: 'Handed off from Ada.' } }]);
+    expect(board.listMessages(second.homeThreadId)).toMatchObject([{ body: { kind: 'note', text: 'Handed off from Ada in #build.' } }]);
+  });
+
+  it('refuses a hand-off from an Agent that does not exist, and creates nothing', () => {
+    const { board, channel } = newBoardWithChannel();
+    const hand = () =>
+      board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, handedOffFrom: 'ag_nope' as AgentId });
+    expect(hand).toThrow(BoardError);
+    expect(board.listAgents()).toEqual([]);
+  });
+});
+
+describe('default Channels', () => {
+  it('creates #general, #grill-me and #build with their Starters', () => {
+    const board = openBoard(':memory:');
+    const created = board.seedDefaultChannels();
+    expect(created.map((c) => [c.name, c.starter])).toEqual([
+      ['general', null],
+      ['grill-me', { command: '/grill-with-docs', model: null }],
+      ['build', { command: '/pstack:poteto-mode', model: null }],
+    ]);
+    expect(board.listChannels()).toEqual(created);
+  });
+
+  it('seeds once per Board, so a renamed or deleted-by-rename Channel never comes back', () => {
+    const board = openBoard(':memory:');
+    const [general] = board.seedDefaultChannels();
+    board.updateChannel(general!.id, { name: 'lobby' });
+
+    expect(board.seedDefaultChannels()).toEqual([]);
+    expect(board.listChannels().map((c) => c.name)).toEqual(['lobby', 'grill-me', 'build']);
+  });
+
+  it('remembers the flag across a reopen, and skips a name that is already taken', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'janko-seed-')), 'board.sqlite');
+    const first = openBoard(file);
+    first.createChannel({ name: 'build', projectFolder: 'C:\\mine' });
+    expect(first.seedDefaultChannels().map((c) => c.name)).toEqual(['general', 'grill-me']);
+    first.close();
+
+    const second = openBoard(file);
+    expect(second.seedDefaultChannels()).toEqual([]);
+    expect(second.listChannels().find((c) => c.name === 'build')?.projectFolder).toBe('C:\\mine');
+    second.close();
   });
 });
 

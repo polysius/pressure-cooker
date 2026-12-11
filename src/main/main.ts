@@ -1,8 +1,10 @@
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, Notification as ToastNotification } from 'electron';
 import path from 'node:path';
 import { openBoard } from '../core/board';
 import { AgentEngine } from '../engine/engine';
 import { startServer, type RunningServer } from '../server/server';
+import { type Notification } from './notifications';
+import { watchBoard } from './notifier';
 
 // Test runs point JANKO_DATA_DIR at a scratch folder so they never touch the real Board.
 // It has to be applied before anything reads the userData path.
@@ -11,14 +13,35 @@ if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
 const DEFAULT_PORT = 4317;
 
+let mainWindow: BrowserWindow | null = null;
+
 function createWindow(url: string): void {
-  const window = new BrowserWindow({ width: 1280, height: 820, title: 'Janko' });
-  void window.loadURL(url);
+  mainWindow = new BrowserWindow({ width: 1280, height: 820, title: 'Janko' });
+  void mainWindow.loadURL(url);
+}
+
+/** Shows a Windows notification unless the Owner is already looking at Janko, as Slack does. */
+function showNotification(notification: Notification): void {
+  if (mainWindow?.isFocused()) return;
+  const toast = new ToastNotification({ title: notification.title, body: notification.body });
+  toast.on('click', () => openThread(notification.threadId));
+  toast.show();
+  console.log(JSON.stringify({ event: 'janko.notification', ...notification }));
+}
+
+/** Brings the window forward and points its URL hash at the Thread, which the UI follows. */
+function openThread(threadId: string): void {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  void mainWindow.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/thread/${threadId}`)}`);
 }
 
 async function start(): Promise<RunningServer> {
   const dataDir = app.getPath('userData');
   const board = openBoard(path.join(dataDir, 'board.sqlite'));
+  board.seedDefaultChannels();
   const engine = new AgentEngine({
     board,
     dataDir,
@@ -32,6 +55,8 @@ async function start(): Promise<RunningServer> {
   const port = process.env.JANKO_PORT === undefined ? DEFAULT_PORT : Number(process.env.JANKO_PORT);
   const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine });
   engine.start(server.url);
+  // After the engine's own start-up changes, so only what happens from here on is announced.
+  const stopWatching = watchBoard(board, showNotification);
 
   // Electron does not wait for async work on quit, so hold the quit until the Agents' processes are gone.
   let cleanedUp = false;
@@ -39,6 +64,7 @@ async function start(): Promise<RunningServer> {
     if (cleanedUp) return;
     event.preventDefault();
     void (async () => {
+      stopWatching();
       await engine.shutdown();
       await server.close();
       board.close();
@@ -62,6 +88,8 @@ function reportStartupFailure(error: unknown): void {
 }
 
 app.whenReady().then(async () => {
+  // Windows shows notifications only for an app with an identity.
+  app.setAppUserModelId('Janko');
   const server = await start();
   createWindow(server.url);
   console.log(JSON.stringify({ event: 'janko.ready', url: server.url, dataDir: app.getPath('userData') }));

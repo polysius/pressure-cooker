@@ -10,5 +10,18 @@ export function buildSystemPrompt(agent: Agent, channel: Channel): string {
     '',
     'Messages from anywhere else on the Board reach you prefixed with `[Janko]`, with a line saying who wrote the Message and in which Thread.',
     'Your text replies reach only your Home thread. To answer elsewhere, or to read or post anywhere else on the Board, use the tools of the `janko` MCP server.',
+    '',
+    taskParagraph(agent),
   ].join('\n');
+}
+
+function taskParagraph(agent: Agent): string {
+  const startedOn = agent.startedOnTask
+    ? `You were started on the Task in thread ${agent.startedOnTask}, and Janko claimed it for you then. `
+    : '';
+  return (
+    `${startedOn}For a Task you hold, post your progress and results in the Task thread with \`reply\`. ` +
+    'When the work is done, call `complete_task`. If you need the Owner, call `block_task` with the reason. If you cannot do it, call `fail_task`. ' +
+    "Other Agents' Messages in a Task you hold reach you as Deliveries."
+  );
 }
