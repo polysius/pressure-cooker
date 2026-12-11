@@ -1,19 +1,27 @@
+import { useState } from 'react';
 import type { Channel, Thread } from '../../core/model';
 import { api } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
 import { authorName, channelLabel, formatTime } from '../board/names';
 import { threadsInChannel } from '../board/state';
+import { isTask } from '../board/tasks';
 import { Composer } from './Composer';
 import { LabelChips } from './LabelChips';
+import { TaskBadge } from './TaskBadge';
+import { TaskList } from './TaskList';
 
 interface ChannelPaneProps {
   channel: Channel;
   onEdit: () => void;
   onNewAgent: () => void;
+  onNewTask: () => void;
 }
 
-export function ChannelPane({ channel, onEdit, onNewAgent }: ChannelPaneProps) {
+type Tab = 'threads' | 'tasks';
+
+export function ChannelPane({ channel, onEdit, onNewAgent, onNewTask }: ChannelPaneProps) {
   const { state, dispatch } = useBoard();
+  const [tab, setTab] = useState<Tab>('threads');
   const threads = threadsInChannel(state, channel.id);
 
   const startThread = async (markdown: string) => {
@@ -28,6 +36,7 @@ export function ChannelPane({ channel, onEdit, onNewAgent }: ChannelPaneProps) {
         <div className="pane-title">
           <h2>{channelLabel(channel.name)}</h2>
           <div className="pane-actions">
+            <button type="button" onClick={onNewTask}>New Task</button>
             <button type="button" onClick={onNewAgent}>New Agent</button>
             <button type="button" onClick={onEdit}>Edit</button>
           </div>
@@ -49,17 +58,40 @@ export function ChannelPane({ channel, onEdit, onNewAgent }: ChannelPaneProps) {
         </dl>
       </header>
 
-      <div className="thread-list">
-        {threads.length === 0 && (
-          <p className="empty">No Threads in {channelLabel(channel.name)} yet. Write the first Message below.</p>
+      <div className="tabs" role="tablist" aria-label="Channel view">
+        {(['threads', 'tasks'] as const).map((name) => (
+          <button
+            key={name}
+            type="button"
+            role="tab"
+            id={`tab-${name}`}
+            aria-selected={tab === name}
+            aria-controls="channel-tabpanel"
+            className="tab"
+            onClick={() => setTab(name)}
+          >
+            {name === 'threads' ? 'Threads' : 'Tasks'}
+          </button>
+        ))}
+      </div>
+
+      <div id="channel-tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="tabpanel">
+        {tab === 'tasks' ? (
+          <TaskList channel={channel} />
+        ) : (
+          <div className="thread-list">
+            {threads.length === 0 && (
+              <p className="empty">No Threads in {channelLabel(channel.name)} yet. Write the first Message below.</p>
+            )}
+            <ul>
+              {threads.map((thread) => (
+                <li key={thread.id}>
+                  <ThreadRow thread={thread} />
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
-        <ul>
-          {threads.map((thread) => (
-            <li key={thread.id}>
-              <ThreadRow thread={thread} />
-            </li>
-          ))}
-        </ul>
       </div>
 
       <Composer key={channel.id} placeholder={`Start a Thread in ${channelLabel(channel.name)}`} onSend={startThread} />
@@ -79,6 +111,7 @@ function ThreadRow({ thread }: { thread: Thread }) {
       <span className="thread-title">
         {thread.title}
         {thread.kind === 'home' && <span className="marker">Home thread</span>}
+        {isTask(thread) && <TaskBadge task={thread} />}
       </span>
       <LabelChips labels={thread.labels} />
       <span className="thread-meta">

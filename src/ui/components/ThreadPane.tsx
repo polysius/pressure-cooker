@@ -2,12 +2,20 @@ import { useEffect, useState } from 'react';
 import type { Thread } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
+import { isTask } from '../board/tasks';
 import { Composer } from './Composer';
 import { AgentControls } from './AgentControls';
 import { LabelEditor } from './LabelEditor';
 import { MessageList } from './MessageList';
+import type { AgentPrefill } from './NewAgentForm';
+import { MakeTaskButton, TaskHeader } from './TaskHeader';
 
-export function ThreadPane({ threadId }: { threadId: Thread['id'] }) {
+interface ThreadPaneProps {
+  threadId: Thread['id'];
+  onStartAgent: (prefill: AgentPrefill) => void;
+}
+
+export function ThreadPane({ threadId, onStartAgent }: ThreadPaneProps) {
   const { state, dispatch } = useBoard();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -72,6 +80,8 @@ export function ThreadPane({ threadId }: { threadId: Thread['id'] }) {
             heldDeliveries={state.heldDeliveries[agent.id] ?? 0}
           />
         )}
+        {isTask(thread) && <TaskHeader thread={thread} messages={entry.items} onStartAgent={onStartAgent} />}
+        {thread.kind === 'plain' && <MakeTaskButton threadId={thread.id} />}
         <LabelEditor thread={thread} />
       </header>
 

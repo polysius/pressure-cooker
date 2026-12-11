@@ -74,6 +74,12 @@ export const transitions: readonly Transition[] = [
   { action: 'assign', from: taskStates, who: 'owner', to: keep },
 ];
 
+/** What the Owner may do to a Task in this state, straight from the table, so the UI never offers a refused action. Assigning is always allowed and is left out. */
+export function ownerActionsFor(state: TaskState): TaskAction[] {
+  const rows = transitions.filter((row) => row.who === 'owner' && row.action !== 'assign' && row.from.includes(state));
+  return [...new Set(rows.map((row) => row.action))];
+}
+
 const authorKindsOf: Record<Who, readonly Author['kind'][]> = {
   owner: ['owner'],
   holder: ['agent'],
