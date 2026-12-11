@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { MessageBody } from '../../src/core/model';
 import { briefChanged, hasWaitingRunCard, runCardLabel, runDisabledTitle } from '../../src/ui/board/runCard';
 
-const card = (state: 'waiting' | 'ran' | 'dismissed' | 'replaced'): MessageBody => ({
+const card = (state: 'waiting' | 'ran' | 'dismissed' | 'replaced' | 'expired'): MessageBody => ({
   kind: 'run-card',
   command: '/pstack:poteto-mode',
   brief: 'Build it.',
@@ -18,6 +18,7 @@ describe('runCardLabel', () => {
     expect(runCardLabel('ran')).toBe('Ran');
     expect(runCardLabel('dismissed')).toBe('Dismissed');
     expect(runCardLabel('replaced')).toBe('Replaced by a newer card');
+    expect(runCardLabel('expired')).toBe('Ended with its session');
   });
 });
 

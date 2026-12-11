@@ -104,8 +104,9 @@ export type MessageBody =
 /**
  * Where a Run card stands. Only a `waiting` card can be run, edited or dismissed, and a Thread has at most one.
  * `replaced` means a newer card from the same Thread took its place.
+ * `expired` means the session that posted it ended with a Fresh session.
  */
-export type RunCardState = 'waiting' | 'ran' | 'dismissed' | 'replaced';
+export type RunCardState = 'waiting' | 'ran' | 'dismissed' | 'replaced' | 'expired';
 
 export interface RunCard {
   kind: 'run-card';

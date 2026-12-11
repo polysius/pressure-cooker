@@ -208,6 +208,7 @@ textarea.run-card-brief {
 }
 
 .run-card[data-state='dismissed'],
-.run-card[data-state='replaced'] {
+.run-card[data-state='replaced'],
+.run-card[data-state='expired'] {
   color: var(--muted);
 }

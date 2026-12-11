@@ -14,9 +14,12 @@ export function runMessage(card: Pick<RunCard, 'command' | 'brief'>): string {
   return `${card.command} ${card.brief}`;
 }
 
+/** Letters, digits and `_ . : -` only, so no invisible character, `//` or space gets through. */
+const SLASH_COMMAND = /^\/[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+
 /** Why a command cannot go on a card, or null when it can. It is one slash command name, with no arguments. */
 export function commandProblem(command: string): string | null {
-  if (!/^\/\S+$/.test(command)) return 'command: must be one slash command with no spaces or line breaks, such as /pstack:poteto-mode';
+  if (!SLASH_COMMAND.test(command)) return 'command: must be one plain slash command, such as /pstack:poteto-mode or /grill-with-docs';
   return null;
 }
 

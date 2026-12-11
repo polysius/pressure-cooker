@@ -199,6 +199,18 @@ describe('matching an echo to the Message it reads', () => {
     expect(echoMatches('/fix <', echo('&amp;lt;'))).toBe(false);
   });
 
+  test('arguments with & or < match whether or not claude escaped them', () => {
+    const echo = (args: string) => `<command-message>fix</command-message>\n<command-name>/fix</command-name>\n<command-args>${args}</command-args>`;
+    // Written as the literal text `&amp;`, echoed as is, or escaped once more.
+    expect(echoMatches('/fix a &amp; b', echo('a &amp; b'))).toBe(true);
+    expect(echoMatches('/fix a &amp; b', echo('a &amp;amp; b'))).toBe(true);
+    expect(echoMatches('/fix a &lt; b', echo('a &lt; b'))).toBe(true);
+    expect(echoMatches('/fix a &lt; b', echo('a &amp;lt; b'))).toBe(true);
+    // The unescaped echo of a plain `&` and `<` still matches, and a different text does not.
+    expect(echoMatches('/fix a & b < c', echo('a & b < c'))).toBe(true);
+    expect(echoMatches('/fix a &amp; b', echo('a &amp; c'))).toBe(false);
+  });
+
   test('plain text matches across CRLF and LF line endings', () => {
     expect(echoMatches('line one\r\nline two\r\n', 'line one\nline two')).toBe(true);
     expect(echoMatches('line one\nline two', '  line one\r\nline two  ')).toBe(true);

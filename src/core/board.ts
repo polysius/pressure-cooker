@@ -687,6 +687,8 @@ export class Board {
     const thread = this.requireAgentThread(threadId);
     const current = this.requireAgent(thread.agentId);
     this.endAgentInTransaction(current.id);
+    // A card is the old session's proposal, so a new session starts without it.
+    for (const card of this.waitingCardsOf(threadId)) this.saveRunCard(card, { state: 'expired' });
     const agent = this.insertAgent({
       id: newId('ag') as AgentId,
       name: AGENT_NAME,

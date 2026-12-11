@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Agent, Thread } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
-import { REPLY_PLACEHOLDER_WITH_CARD, hasWaitingRunCard } from '../board/runCard';
+import { REPLY_PLACEHOLDER_WITH_CARD, waitingRunCardId } from '../board/runCard';
 import { agentOfThread } from '../board/state';
 import { workingIndicatorFor } from '../board/workingIndicator';
 import { Composer } from './Composer';
@@ -64,10 +64,11 @@ export function ThreadPane({ threadId, onCollapse }: ThreadPaneProps) {
   }
 
   const agent = agentOfThread(thread, state.agents);
-  const placeholder = replyPlaceholder(thread, agent, hasWaitingRunCard(entry.items));
+  const waitingCardId = waitingRunCardId(entry.items);
+  const placeholder = replyPlaceholder(thread, agent, waitingCardId !== null);
 
   const reply = async (markdown: string) => {
-    const message = await api.postMessage(thread.id, markdown);
+    const message = await api.postMessage(thread.id, markdown, waitingCardId ?? undefined);
     dispatch({ type: 'adopt', event: { type: 'message', message } });
   };
 
