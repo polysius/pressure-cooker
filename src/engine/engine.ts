@@ -14,7 +14,11 @@ export interface EngineOptions {
   baseEnv?: NodeJS.ProcessEnv;
   /** Overrides `settings.idleTimeoutMinutes`, in milliseconds. */
   idleTimeoutMs?: number;
-  /** How long after a turn ends to wait for claude to read what was written to it before writing it again. */
+  /**
+   * How long to wait, after a turn ends with Messages still unread, before writing them again.
+   * The next turn usually starts within a second, and a re-send it overtakes doubles the Message,
+   * so this errs long: losing a Message to a drop has not been seen in real claude.
+   */
   redeliverMs?: number;
   /** The longest shutdown waits for processes to end. Default 5000. */
   shutdownTimeoutMs?: number;
@@ -34,7 +38,7 @@ export class AgentEngine {
     this.options = options;
     this.timing = {
       idleTimeoutMs: options.idleTimeoutMs ?? null,
-      redeliverMs: options.redeliverMs ?? 1500,
+      redeliverMs: options.redeliverMs ?? 10_000,
       stopGraceMs: options.stopGraceMs ?? 5000,
     };
   }
