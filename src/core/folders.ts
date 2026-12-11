@@ -74,15 +74,121 @@ export function firstLineOf(text: string): string {
   return text.split('\n').find((line) => line.trim() !== '')?.trim() ?? '';
 }
 
+// A drive path or a UNC share. A drive-relative `\\foo` is not one, though `path.isAbsolute` accepts it on Windows.
+export function isFullPath(value: string): boolean {
+  // A share's server name can't start with . or ?, which would make it a device path such as \\.\pipe or \\?\.
+  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/.?][^\\/]*[\\/][^\\/]+/.test(value);
+}
+
+export const ROOT_NOT_FULL_PATH = 'The root folder must be a full path on a drive, such as C:\\Pressure Cooker, or a network share.';
+
+/** A path as a key for comparing: resolved, without a trailing separator, and without regard to case. */
+function pathKey(folder: string): string {
+  return path.resolve(folder).replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function isInside(folder: string, parent: string): boolean {
+  return pathKey(folder).startsWith(`${pathKey(parent)}${path.sep}`);
+}
+
+/** `folder` at the same place under `to`, or null when it is not inside `from`. Compares without regard to case. */
+export function relocate(folder: string, from: string, to: string): string | null {
+  return isInside(folder, from) ? path.join(to, path.resolve(folder).slice(path.resolve(from).length)) : null;
+}
+
+/** A move of the Channel folders from one root to another, planned before anything touches the disk. */
+export interface RootMove {
+  from: string;
+  to: string;
+  /** One per Channel folder that exists under `from`. */
+  folders: { from: string; to: string }[];
+}
+
+export type RootMovePlan = { move: RootMove } | { refused: string };
+
+/** Plans a move of the Channel folders from `from` to `to`, or says why it cannot be done. `exists` tells what is on disk. */
+export function planRootMove(
+  from: string,
+  to: string,
+  channels: readonly Pick<Channel, 'folderName'>[],
+  exists: (folder: string) => boolean = fs.existsSync,
+): RootMovePlan {
+  const target = to.trim();
+  if (!isFullPath(target)) return { refused: ROOT_NOT_FULL_PATH };
+  if (pathKey(from) === pathKey(target)) return { refused: 'The new root folder is the current one.' };
+  if (isInside(target, from) || isInside(from, target)) {
+    return { refused: 'One root folder cannot be inside the other. Pick a folder outside the current root.' };
+  }
+  const taken = channels.find((channel) => exists(path.join(target, channel.folderName)));
+  if (taken) return { refused: `The new root folder already has a folder or file named ${taken.folderName}.` };
+  const folders = channels
+    .map((channel) => ({ from: path.join(from, channel.folderName), to: path.join(target, channel.folderName) }))
+    .filter((folder) => exists(folder.from));
+  return { move: { from, to: target, folders } };
+}
+
+/** A move that did not complete. Whatever it had moved is back where it was, unless the message says otherwise. */
+export class RootMoveError extends Error {}
+
+type Rename = (from: string, to: string) => void;
+
+function describeMoveFailure(folder: string, error: unknown): string {
+  const code = error instanceof Error && 'code' in error ? String(error.code) : '';
+  if (code === 'EXDEV') return 'Pressure Cooker can move folders only within one drive. Move them by hand, or keep them where they are.';
+  if (code === 'EBUSY' || code === 'EPERM') return `${folder} is in use. Close what is using it and try again.`;
+  const reason = error instanceof Error ? error.message : String(error);
+  return `Could not move ${folder}: ${reason}`;
+}
+
 /**
  * The folders under the root folder. The root is read on every call, so a change in Settings takes effect at once.
- * Nothing here deletes or renames a folder: a running Claude Code session breaks if its folder moves.
+ * Only `moveRoot` renames a folder, and only while no Agent runs: a running Claude Code session breaks if its folder moves.
  */
 export class FolderStore {
   private readonly rootFolder: () => string;
+  private readonly rename: Rename;
 
-  constructor(rootFolder: () => string) {
+  /** `rename` is injectable so a test can fail one of the renames of a move. */
+  constructor(rootFolder: () => string, rename: Rename = fs.renameSync) {
     this.rootFolder = rootFolder;
+    this.rename = rename;
+  }
+
+  /**
+   * Renames each Channel folder of the move. If one fails, the ones already moved are put back in reverse order and
+   * the error says which folder failed and why. A move across drives fails: nothing is copied and deleted.
+   */
+  moveRoot(move: RootMove): void {
+    const madeRoot = !fs.existsSync(move.to);
+    fs.mkdirSync(move.to, { recursive: true });
+    const moved: RootMove['folders'] = [];
+    try {
+      for (const folder of move.folders) {
+        this.rename(folder.from, folder.to);
+        moved.push(folder);
+      }
+    } catch (error) {
+      const failed = move.folders[moved.length];
+      const leftBehind = this.putBack(moved);
+      if (madeRoot && leftBehind.length === 0) removeIfEmpty(move.to);
+      const message = describeMoveFailure(failed ? path.basename(failed.from) : move.from, error);
+      const warning = leftBehind.length === 0 ? '' : ` These could not be put back: ${leftBehind.join(', ')}.`;
+      throw new RootMoveError(message + warning, { cause: error });
+    }
+  }
+
+  /** Renames the moved folders back, last first. Returns the names of those that would not go. */
+  private putBack(moved: RootMove['folders']): string[] {
+    const leftBehind: string[] = [];
+    for (const folder of [...moved].reverse()) {
+      try {
+        this.rename(folder.to, folder.from);
+      } catch (error) {
+        console.error(`Could not put back the folder ${folder.to}`, error);
+        leftBehind.push(path.basename(folder.to));
+      }
+    }
+    return leftBehind;
   }
 
   channelFolder(channel: Pick<Channel, 'folderName'>): string {
@@ -158,6 +264,14 @@ export class FolderStore {
     for (const thread of board.listThreads()) {
       if (thread.kind === 'agent') make(thread.folder);
     }
+  }
+}
+
+function removeIfEmpty(folder: string): void {
+  try {
+    fs.rmdirSync(folder);
+  } catch {
+    // Not empty, or not ours to remove: leave it.
   }
 }
 
