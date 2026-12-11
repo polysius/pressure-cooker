@@ -9,7 +9,6 @@ import {
   labelsSchema,
   messageBodySchema,
   messageIdSchema,
-  starterSchema,
   threadIdSchema,
 } from './codec';
 import type {
@@ -55,12 +54,10 @@ function json(row: Row, column: string): unknown {
 }
 
 export function channelFromRow(row: Row): Channel {
-  const starterJson = textOrNull(row, 'starter');
   return {
     id: channelIdSchema.parse(text(row, 'id')),
     name: text(row, 'name'),
-    projectFolder: textOrNull(row, 'project_folder'),
-    starter: starterJson === null ? null : starterSchema.parse(JSON.parse(starterJson)),
+    folderName: text(row, 'folder_name'),
     createdAt: text(row, 'created_at'),
   };
 }
@@ -118,10 +115,10 @@ export function threadFromRow(row: Row, dependsOn: readonly ThreadId[]): Thread 
   };
   const kind = text(row, 'kind');
   switch (kind) {
-    case 'plain':
+    case 'note':
       return { ...base, kind };
-    case 'home':
-      return { ...base, kind, agentId: agentIdSchema.parse(requireText(row, 'agent_id')) };
+    case 'agent':
+      return { ...base, kind, agentId: agentIdSchema.parse(requireText(row, 'agent_id')), folder: requireText(row, 'folder') };
     case 'task': {
       const assignee = textOrNull(row, 'assignee');
       return {
@@ -156,21 +153,20 @@ function agentStatusFromRow(row: Row): AgentStatus {
 }
 
 export function agentFromRow(row: Row): Agent {
-  const handedOffFrom = textOrNull(row, 'handed_off_from');
+  const startMessageId = textOrNull(row, 'start_message_id');
   const startedOnTask = textOrNull(row, 'started_on_task');
   const effort = textOrNull(row, 'effort');
   return {
     id: agentIdSchema.parse(text(row, 'id')),
     name: text(row, 'name'),
     channelId: channelIdSchema.parse(text(row, 'channel_id')),
-    homeThreadId: threadIdSchema.parse(text(row, 'home_thread_id')),
-    projectFolder: text(row, 'project_folder'),
+    threadId: threadIdSchema.parse(text(row, 'thread_id')),
     model: textOrNull(row, 'model'),
     effort: effort === null ? null : effortSchema.parse(effort),
     sessionId: textOrNull(row, 'session_id'),
     status: agentStatusFromRow(row),
     backgroundTasks: int(row, 'background_tasks'),
-    handedOffFrom: handedOffFrom === null ? null : agentIdSchema.parse(handedOffFrom),
+    startMessageId: startMessageId === null ? null : messageIdSchema.parse(startMessageId),
     startedOnTask: startedOnTask === null ? null : threadIdSchema.parse(startedOnTask),
     createdAt: text(row, 'created_at'),
   };

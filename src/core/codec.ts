@@ -13,7 +13,7 @@ export const authorSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('owner') }),
   z.object({ kind: z.literal('agent'), agentId: agentIdSchema }),
   z.object({ kind: z.literal('guest'), guestId: guestIdSchema }),
-  z.object({ kind: z.literal('janko') }),
+  z.object({ kind: z.literal('app') }),
 ]);
 
 export const messageBodySchema = z.discriminatedUnion('kind', [
@@ -26,7 +26,7 @@ export const messageBodySchema = z.discriminatedUnion('kind', [
     output: z.string().nullable(),
     isError: z.boolean(),
   }),
-  z.object({ kind: z.literal('note'), text: z.string() }),
+  z.object({ kind: z.literal('notice'), text: z.string() }),
 ]);
 
 export const taskStatusSchema = z.discriminatedUnion('state', [
@@ -47,14 +47,6 @@ export const taskSchema = z.object({
 
 export const effortSchema = z.enum(efforts);
 
-// Starters stored before effort existed have no effort, so a missing one reads as null.
-// A blank model would start Agents with no --model while showing an empty one, so it must be null instead.
-export const starterSchema = z.object({
-  command: z.string().trim().min(1),
-  model: z.string().trim().min(1).nullable(),
-  effort: effortSchema.nullable().default(null),
-});
-
 export const labelsSchema = z.record(z.string(), z.string());
 
 export const settingsSchema = z.object({
@@ -65,4 +57,5 @@ export const settingsSchema = z.object({
   defaultEffort: effortSchema,
   codingModel: z.string().trim().min(1),
   codingEffort: effortSchema,
+  rootFolder: z.string().trim().min(1),
 });

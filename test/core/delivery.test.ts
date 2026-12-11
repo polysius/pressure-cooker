@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { openBoard, type Board } from '../../src/core/board';
 import { decideDelivery, deliveryTargetId, type DeliveryInput } from '../../src/core/delivery';
 import type { Agent, AgentId, Author, Thread, ThreadId } from '../../src/core/model';
-import { agentAuthor, newBoardWithChannel, owner } from './helpers';
+import { agentAuthor, deliveriesOf, newAgent, newBoardWithChannel, owner, testRootFolder } from './helpers';
 
 const text = (markdown: string) => ({ kind: 'text' as const, markdown });
 
@@ -14,8 +14,8 @@ describe('delivery target (pure)', () => {
   const base = { id: 'th_1' as ThreadId, channelId: 'ch_1' as never, title: 't', labels: {}, createdBy: owner, createdAt: '', lastActivityAt: '' };
   const ada = 'ag_ada' as AgentId;
 
-  it('sends Home thread Messages to its Agent', () => {
-    expect(deliveryTargetId({ ...base, kind: 'home', agentId: ada })).toBe(ada);
+  it('sends an Agent Thread Messages to its current Agent', () => {
+    expect(deliveryTargetId({ ...base, kind: 'agent', agentId: ada, folder: 'C:\\code' })).toBe(ada);
   });
 
   it('sends Task thread Messages to the Claim holder only while claimed or blocked', () => {
@@ -32,8 +32,8 @@ describe('delivery target (pure)', () => {
     expect(deliveryTargetId(taskThread({ state: 'failed', reason: null }))).toBeNull();
   });
 
-  it('sends plain Thread Messages to no one', () => {
-    expect(deliveryTargetId({ ...base, kind: 'plain' })).toBeNull();
+  it('sends Note Messages to no one', () => {
+    expect(deliveryTargetId({ ...base, kind: 'note' })).toBeNull();
   });
 });
 
@@ -42,20 +42,19 @@ describe('decideDelivery (pure)', () => {
     id: 'ag_ada' as AgentId,
     name: 'Ada',
     channelId: 'ch_1' as never,
-    homeThreadId: 'th_home' as ThreadId,
-    projectFolder: '.',
+    threadId: 'th_home' as ThreadId,
     model: null, effort: null,
     sessionId: null,
     backgroundTasks: 0,
     status,
-    handedOffFrom: null,
+    startMessageId: null,
     startedOnTask: null,
     createdAt: '',
   });
   const input = (over: Partial<DeliveryInput> & { status?: Agent['status'] } = {}): DeliveryInput => {
     const target = agent(over.status ?? 'idle');
     return {
-      thread: { id: target.homeThreadId, channelId: target.channelId, title: 'Ada', labels: {}, createdBy: owner, createdAt: '', lastActivityAt: '', kind: 'home', agentId: target.id },
+      thread: { id: target.threadId, channelId: target.channelId, title: 'Ada', labels: {}, createdBy: owner, createdAt: '', lastActivityAt: '', kind: 'agent', agentId: target.id, folder: '.' },
       target,
       author: owner,
       body: text('hi'),
@@ -83,7 +82,7 @@ describe('decideDelivery (pure)', () => {
   it('delivers only text bodies', () => {
     const tool = { kind: 'tool' as const, toolUseId: 't', name: 'Read', input: {}, output: null, isError: false };
     expect(decideDelivery(input({ body: tool }))).toEqual({ deliver: false });
-    expect(decideDelivery(input({ body: { kind: 'note', text: 'n' } }))).toEqual({ deliver: false });
+    expect(decideDelivery(input({ body: { kind: 'notice', text: 'n' } }))).toEqual({ deliver: false });
   });
 
   it('delivers to an Ended Agent only from the Owner', () => {
@@ -104,72 +103,72 @@ describe('decideDelivery (pure)', () => {
 });
 
 describe('Deliveries recorded by the Board', () => {
-  it('records a pending Delivery for an Owner reply in a Home thread', () => {
+  it('records a pending Delivery for an Owner reply in a Agent Thread', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
-    const message = board.postMessage({ threadId: agent.homeThreadId, author: owner, body: text('hello') });
+    const agent = newAgent(board, channel.id, 'Ada');
+    const message = board.postMessage({ threadId: agent.threadId, author: owner, body: text('hello') });
 
-    expect(board.listDeliveries(agent.id)).toEqual([{ agentId: agent.id, messageId: message.id, state: 'pending' }]);
+    expect(deliveriesOf(board, agent)).toEqual([{ agentId: agent.id, messageId: message.id, state: 'pending' }]);
     expect(board.pendingDeliveries(agent.id)).toMatchObject([{ message: { id: message.id } }]);
   });
 
-  it('delivers nothing in a plain Thread', () => {
+  it('delivers nothing in a Note', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const agent = newAgent(board, channel.id, 'Ada');
     const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'plain' });
     board.postMessage({ threadId: thread.id, author: agentAuthor(agent.id), body: text('x') });
-    expect(board.listDeliveries(agent.id)).toEqual([]);
+    expect(deliveriesOf(board, agent)).toEqual([]);
   });
 
-  it('does not deliver an Agent its own Messages, tool calls or notes', () => {
+  it('does not deliver an Agent its own Messages, tool calls or Notices', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const agent = newAgent(board, channel.id, 'Ada');
     const me = agentAuthor(agent.id);
-    board.postMessage({ threadId: agent.homeThreadId, author: me, body: text('thinking out loud') });
-    board.postMessage({ threadId: agent.homeThreadId, author: me, body: { kind: 'tool', toolUseId: 't', name: 'Read', input: {}, output: null, isError: false } });
-    board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'janko' }, body: { kind: 'note', text: 'Idle' } });
-    expect(board.listDeliveries(agent.id)).toEqual([]);
+    board.postMessage({ threadId: agent.threadId, author: me, body: text('thinking out loud') });
+    board.postMessage({ threadId: agent.threadId, author: me, body: { kind: 'tool', toolUseId: 't', name: 'Read', input: {}, output: null, isError: false } });
+    board.postMessage({ threadId: agent.threadId, author: { kind: 'app' }, body: { kind: 'notice', text: 'Idle' } });
+    expect(deliveriesOf(board, agent)).toEqual([]);
   });
 
-  it('delivers another Agent\'s and a Guest\'s Messages to a Home thread', () => {
+  it('delivers another Agent\'s and a Guest\'s Messages to a Agent Thread', () => {
     const { board, channel } = newBoardWithChannel();
-    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
-    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const ada = newAgent(board, channel.id, 'Ada');
+    const bob = newAgent(board, channel.id, 'Bob');
     const guest = board.registerGuest('g');
-    board.postMessage({ threadId: ada.homeThreadId, author: agentAuthor(bob.id), body: text('from bob') });
-    board.postMessage({ threadId: ada.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: text('from guest') });
-    expect(board.listDeliveries(ada.id).map((d) => d.state)).toEqual(['pending', 'pending']);
+    board.postMessage({ threadId: ada.threadId, author: agentAuthor(bob.id), body: text('from bob') });
+    board.postMessage({ threadId: ada.threadId, author: { kind: 'guest', guestId: guest.id }, body: text('from guest') });
+    expect(deliveriesOf(board, ada).map((d) => d.state)).toEqual(['pending', 'pending']);
   });
 
   it('wakes an Ended Agent only for the Owner', () => {
     const { board, channel } = newBoardWithChannel();
-    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
-    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const ada = newAgent(board, channel.id, 'Ada');
+    const bob = newAgent(board, channel.id, 'Bob');
     board.setAgentStatus(ada.id, 'ended');
 
-    board.postMessage({ threadId: ada.homeThreadId, author: agentAuthor(bob.id), body: text('are you there?') });
-    expect(board.listDeliveries(ada.id)).toEqual([]);
+    board.postMessage({ threadId: ada.threadId, author: agentAuthor(bob.id), body: text('are you there?') });
+    expect(deliveriesOf(board, ada)).toEqual([]);
 
-    const reply = board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('wake up') });
-    expect(board.listDeliveries(ada.id)).toEqual([{ agentId: ada.id, messageId: reply.id, state: 'pending' }]);
+    const reply = board.postMessage({ threadId: ada.threadId, author: owner, body: text('wake up') });
+    expect(deliveriesOf(board, ada)).toEqual([{ agentId: ada.id, messageId: reply.id, state: 'pending' }]);
   });
 
   it('marks Deliveries sent so they are no longer pending', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
-    const one = board.postMessage({ threadId: agent.homeThreadId, author: owner, body: text('one') });
-    const two = board.postMessage({ threadId: agent.homeThreadId, author: owner, body: text('two') });
+    const agent = newAgent(board, channel.id, 'Ada');
+    const one = board.postMessage({ threadId: agent.threadId, author: owner, body: text('one') });
+    const two = board.postMessage({ threadId: agent.threadId, author: owner, body: text('two') });
 
     board.markDeliveriesSent(agent.id, [one.id]);
 
     expect(board.pendingDeliveries(agent.id).map((p) => p.message.id)).toEqual([two.id]);
-    expect(board.listDeliveries(agent.id).map((d) => d.state)).toEqual(['sent', 'pending']);
+    expect(deliveriesOf(board, agent).map((d) => d.state)).toEqual(['sent', 'pending']);
   });
 
   it('returns pending Deliveries in the order they were recorded', () => {
     const { board, channel } = newBoardWithChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
-    const ids = ['a', 'b', 'c'].map((t) => board.postMessage({ threadId: agent.homeThreadId, author: owner, body: text(t) }).id);
+    const agent = newAgent(board, channel.id, 'Ada');
+    const ids = ['a', 'b', 'c'].map((t) => board.postMessage({ threadId: agent.threadId, author: owner, body: text(t) }).id);
     expect(board.pendingDeliveries(agent.id).map((p) => p.message.id)).toEqual(ids);
   });
 });
@@ -178,10 +177,10 @@ describe('loop guard', () => {
   function setup(loopLimit: number) {
     const { board, channel } = newBoardWithChannel();
     board.updateSettings({ loopLimit });
-    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
-    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const ada = newAgent(board, channel.id, 'Ada');
+    const bob = newAgent(board, channel.id, 'Bob');
     const fromBob = (markdown: string) =>
-      board.postMessage({ threadId: ada.homeThreadId, author: agentAuthor(bob.id), body: text(markdown) });
+      board.postMessage({ threadId: ada.threadId, author: agentAuthor(bob.id), body: text(markdown) });
     return { board, ada, bob, fromBob };
   }
 
@@ -189,7 +188,7 @@ describe('loop guard', () => {
     const { board, ada, fromBob } = setup(3);
     const messages = [1, 2, 3, 4, 5].map((n) => fromBob(`m${n}`));
 
-    expect(board.listDeliveries(ada.id).map((d) => d.state)).toEqual(['pending', 'pending', 'pending', 'held', 'held']);
+    expect(deliveriesOf(board, ada).map((d) => d.state)).toEqual(['pending', 'pending', 'pending', 'held', 'held']);
     expect(board.pendingDeliveries(ada.id).map((p) => p.message.id)).toEqual(messages.slice(0, 3).map((m) => m.id));
     const guardEvents = board.eventsSince(0).filter((e) => e.event.type === 'loop-guard');
     expect(guardEvents.map((e) => e.event)).toEqual([
@@ -201,9 +200,9 @@ describe('loop guard', () => {
   it('releases held Deliveries ahead of the Owner\'s Message and restarts the count', () => {
     const { board, ada, fromBob } = setup(2);
     const held = [fromBob('1'), fromBob('2'), fromBob('3'), fromBob('4')].slice(2);
-    const reply = board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('carry on') });
+    const reply = board.postMessage({ threadId: ada.threadId, author: owner, body: text('carry on') });
 
-    expect(board.listDeliveries(ada.id).map((d) => d.state)).toEqual(['pending', 'pending', 'pending', 'pending', 'pending']);
+    expect(deliveriesOf(board, ada).map((d) => d.state)).toEqual(['pending', 'pending', 'pending', 'pending', 'pending']);
     const order = board.pendingDeliveries(ada.id).map((p) => p.message.id);
     expect(order.slice(-3)).toEqual([held[0]!.id, held[1]!.id, reply.id]);
 
@@ -211,19 +210,19 @@ describe('loop guard', () => {
     fromBob('5');
     fromBob('6');
     fromBob('7');
-    expect(board.listDeliveries(ada.id).slice(-3).map((d) => d.state)).toEqual(['pending', 'pending', 'held']);
+    expect(deliveriesOf(board, ada).slice(-3).map((d) => d.state)).toEqual(['pending', 'pending', 'held']);
   });
 
   it('tells the Owner the warning is over when the Owner releases held Deliveries, and says nothing when none were held', () => {
     const { board, ada, fromBob } = setup(2);
-    board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('nothing is held yet') });
+    board.postMessage({ threadId: ada.threadId, author: owner, body: text('nothing is held yet') });
     fromBob('1');
     fromBob('2');
     fromBob('3');
     expect(board.snapshot().heldDeliveries).toEqual({ [ada.id]: 1 });
 
-    board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('carry on') });
-    board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('and again') });
+    board.postMessage({ threadId: ada.threadId, author: owner, body: text('carry on') });
+    board.postMessage({ threadId: ada.threadId, author: owner, body: text('and again') });
 
     expect(board.snapshot().heldDeliveries).toEqual({});
     const guardEvents = board.eventsSince(0).filter((e) => e.event.type === 'loop-guard');
@@ -238,18 +237,18 @@ describe('loop guard', () => {
     fromBob('1');
     fromBob('2');
     const guest = board.registerGuest('g');
-    board.postMessage({ threadId: bob.homeThreadId, author: { kind: 'guest', guestId: guest.id }, body: text('hi bob') });
-    expect(board.listDeliveries(ada.id).map((d) => d.state)).toEqual(['pending', 'held']);
-    expect(board.listDeliveries(bob.id).map((d) => d.state)).toEqual(['pending']);
+    board.postMessage({ threadId: bob.threadId, author: { kind: 'guest', guestId: guest.id }, body: text('hi bob') });
+    expect(deliveriesOf(board, ada).map((d) => d.state)).toEqual(['pending', 'held']);
+    expect(deliveriesOf(board, bob).map((d) => d.state)).toEqual(['pending']);
   });
 
   it('never holds an Owner Message, even past the limit', () => {
     const { board, ada, fromBob } = setup(1);
     fromBob('1');
     fromBob('2');
-    board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('o1') });
-    board.postMessage({ threadId: ada.homeThreadId, author: owner, body: text('o2') });
-    expect(board.listDeliveries(ada.id).every((d) => d.state === 'pending')).toBe(true);
+    board.postMessage({ threadId: ada.threadId, author: owner, body: text('o1') });
+    board.postMessage({ threadId: ada.threadId, author: owner, body: text('o2') });
+    expect(deliveriesOf(board, ada).every((d) => d.state === 'pending')).toBe(true);
   });
 });
 
@@ -266,11 +265,11 @@ describe('Task thread Deliveries', () => {
   function boardWithTaskThread() {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-task-'));
     const file = path.join(folder, 'board.sqlite');
-    const board = openBoard(file);
+    const board = openBoard(file, { defaultRootFolder: testRootFolder });
     open.push({ board, folder });
     const channel = board.createChannel({ name: 'build' });
-    const ada = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
-    const bob = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const ada = newAgent(board, channel.id, 'Ada');
+    const bob = newAgent(board, channel.id, 'Bob');
     const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'Do the thing' });
     const setTask = (state: string, claimedBy: AgentId | null) => {
       const raw = new DatabaseSync(file);
@@ -296,29 +295,29 @@ describe('Task thread Deliveries', () => {
     setTask('claimed', ada.id);
     post(owner);
     post(agentAuthor(bob.id));
-    expect(board.listDeliveries(ada.id)).toHaveLength(2);
-    expect(board.listDeliveries(bob.id)).toEqual([]);
+    expect(deliveriesOf(board, ada)).toHaveLength(2);
+    expect(deliveriesOf(board, bob)).toEqual([]);
   });
 
   it('still delivers to the holder while the Task is blocked', () => {
     const { board, ada, setTask, post } = boardWithTaskThread();
     setTask('blocked', ada.id);
     post(owner);
-    expect(board.listDeliveries(ada.id)).toHaveLength(1);
+    expect(deliveriesOf(board, ada)).toHaveLength(1);
   });
 
   it('delivers to no one while the Task is unclaimed', () => {
     const { board, ada, bob, setTask, post } = boardWithTaskThread();
     setTask('ready', null);
     post(owner);
-    expect(board.listDeliveries(ada.id)).toEqual([]);
-    expect(board.listDeliveries(bob.id)).toEqual([]);
+    expect(deliveriesOf(board, ada)).toEqual([]);
+    expect(deliveriesOf(board, bob)).toEqual([]);
   });
 
   it('does not deliver the holder its own Message in the Task thread', () => {
     const { board, ada, setTask, post } = boardWithTaskThread();
     setTask('claimed', ada.id);
     post(agentAuthor(ada.id));
-    expect(board.listDeliveries(ada.id)).toEqual([]);
+    expect(deliveriesOf(board, ada)).toEqual([]);
   });
 });
