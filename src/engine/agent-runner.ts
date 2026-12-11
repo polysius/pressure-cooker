@@ -142,13 +142,12 @@ export class AgentRunner {
     }
   }
 
-  /** End: kills the process and marks the Agent Ended. */
+  /** End: kills the process, marks the Agent Ended and releases its Claims. */
   end(): void {
     const phase = this.phase;
     if (phase.kind === 'running') this.stopProcess(phase, 'end');
     else if (phase.kind === 'stopping') phase.reason = 'end';
-    this.setStatus('ended');
-    // Step 7: release the Agent's Claims here.
+    this.board.endAgent(this.agentId);
   }
 
   /** A model change applies at the next Message, so an idle process stops now. A busy one stops when its turn ends. */

@@ -23,6 +23,8 @@ import type {
   Seq,
   Settings,
   Starter,
+  TaskState,
+  TaskStatus,
   Thread,
   ThreadId,
 } from './model';
@@ -35,11 +37,13 @@ import {
   loggedEventFromRow,
   loopCountFromRow,
   messageFromRow,
+  taskStatusColumns,
   threadFromRow,
 } from './rows';
 import { schemaSql } from './schema';
+import { decide, noteFor, type TaskCommand } from './tasks';
 
-export type BoardErrorCode = 'not-found' | 'conflict' | 'invalid';
+export type BoardErrorCode = 'not-found' | 'conflict' | 'invalid' | 'forbidden';
 
 /** A request the Board refuses. The API maps the code to an HTTP status. */
 export class BoardError extends Error {
@@ -83,6 +87,48 @@ export interface CreateThreadInput {
   labels?: Labels | undefined;
 }
 
+/** What a new Task carries besides its Channel and author. */
+export interface NewTask {
+  title: string;
+  markdown: string;
+  labels?: Labels | undefined;
+  /** Ids of existing Task threads. */
+  dependsOn?: readonly ThreadId[] | undefined;
+  assignee?: AgentId | null | undefined;
+}
+
+export interface CreateTaskInput extends NewTask {
+  channelId: ChannelId;
+  author: Author;
+}
+
+/** One Task of a batch. `dependsOn` names other keys of the batch, or ids of existing Task threads. */
+export interface BatchTask extends Omit<NewTask, 'dependsOn'> {
+  key: string;
+  dependsOn?: readonly string[] | undefined;
+}
+
+export interface CreateTasksInput {
+  channelId: ChannelId;
+  author: Author;
+  tasks: readonly BatchTask[];
+}
+
+export interface TaskFilter {
+  channelId?: ChannelId | undefined;
+  state?: TaskState | undefined;
+  /** A Task matches when it has every one of these Labels. */
+  labels?: Labels | undefined;
+}
+
+export type TaskThread = Extract<Thread, { kind: 'task' }>;
+
+/** How a new thread row is stored. A Task also starts with its state, Assignee and Dependencies. */
+type NewThreadKind =
+  | { kind: 'plain' }
+  | { kind: 'home'; agentId: AgentId }
+  | { kind: 'task'; status: TaskStatus; assignee: AgentId | null; dependsOn: readonly ThreadId[] };
+
 export type EventListener = (event: LoggedEvent) => void;
 
 const TITLE_LIMIT = 80;
@@ -94,6 +140,37 @@ function newId(prefix: 'ch' | 'th' | 'msg' | 'ag' | 'gu'): string {
 function defaultTitle(markdown: string): string {
   const firstLine = markdown.split('\n').find((line) => line.trim() !== '');
   return (firstLine ?? 'Untitled').trim().slice(0, TITLE_LIMIT);
+}
+
+function hasLabels(labels: Labels, wanted: Labels | undefined): boolean {
+  return Object.entries(wanted ?? {}).every(([key, value]) => labels[key] === value);
+}
+
+/** Puts each Task of a batch after the batch Tasks it depends on, otherwise in the order given. Refuses cycles. */
+function orderByDependencies(tasks: readonly BatchTask[]): BatchTask[] {
+  const byKey = new Map(tasks.map((task) => [task.key, task]));
+  const ordered: BatchTask[] = [];
+  const done = new Set<string>();
+  const path: string[] = [];
+
+  const visit = (task: BatchTask): void => {
+    if (done.has(task.key)) return;
+    const loopStart = path.indexOf(task.key);
+    if (loopStart >= 0) {
+      throw new BoardError('invalid', `Dependencies form a cycle: ${[...path.slice(loopStart), task.key].join(' -> ')}`);
+    }
+    path.push(task.key);
+    for (const ref of task.dependsOn ?? []) {
+      const dependency = byKey.get(ref);
+      if (dependency) visit(dependency);
+    }
+    path.pop();
+    done.add(task.key);
+    ordered.push(task);
+  };
+
+  tasks.forEach(visit);
+  return ordered;
 }
 
 function requireName(name: string, what: string): string {
@@ -201,7 +278,7 @@ export class Board {
   getThread(id: ThreadId): Thread | null {
     const row = this.db.prepare('select * from threads where id = ?').get(id);
     if (!row) return null;
-    const deps = this.db.prepare('select depends_on from task_dependencies where thread_id = ?').all(id);
+    const deps = this.db.prepare('select depends_on from task_dependencies where thread_id = ? order by rowid').all(id);
     return threadFromRow(row, deps.map((dep) => dep.depends_on as ThreadId));
   }
 
@@ -215,7 +292,7 @@ export class Board {
 
   private dependenciesByThread(): Map<string, ThreadId[]> {
     const byThread = new Map<string, ThreadId[]>();
-    for (const row of this.db.prepare('select thread_id, depends_on from task_dependencies').all()) {
+    for (const row of this.db.prepare('select thread_id, depends_on from task_dependencies order by rowid').all()) {
       const list = byThread.get(String(row.thread_id)) ?? [];
       list.push(String(row.depends_on) as ThreadId);
       byThread.set(String(row.thread_id), list);
@@ -328,8 +405,7 @@ export class Board {
         title: input.title?.trim() || defaultTitle(input.markdown),
         labels: input.labels ?? {},
         createdBy: input.author,
-        kind: 'plain',
-        agentId: null,
+        type: { kind: 'plain' },
         now,
       });
       this.insertMessage(thread, input.author, { kind: 'text', markdown: input.markdown });
@@ -387,15 +463,17 @@ export class Board {
     title: string;
     labels: Labels;
     createdBy: Author;
-    kind: 'plain' | 'home';
-    agentId: AgentId | null;
+    type: NewThreadKind;
     now: string;
   }): Thread {
     const id = newId('th') as ThreadId;
+    const { type } = input;
+    const status = type.kind === 'task' ? taskStatusColumns(type.status) : null;
     this.db
       .prepare(
-        `insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, agent_id)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, agent_id,
+                              task_state, claimed_by, blocked_reason, failed_reason, assignee)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -405,9 +483,18 @@ export class Board {
         JSON.stringify(input.createdBy),
         input.now,
         input.now,
-        input.kind,
-        input.agentId,
+        type.kind,
+        type.kind === 'home' ? type.agentId : null,
+        status?.taskState ?? null,
+        status?.claimedBy ?? null,
+        status?.blockedReason ?? null,
+        status?.failedReason ?? null,
+        type.kind === 'task' ? type.assignee : null,
       );
+    if (type.kind === 'task') {
+      const addDependency = this.db.prepare('insert into task_dependencies (thread_id, depends_on) values (?, ?)');
+      for (const dependency of type.dependsOn) addDependency.run(id, dependency);
+    }
     const thread = this.requireThread(id);
     this.append({ type: 'thread', thread });
     return thread;
@@ -440,6 +527,261 @@ export class Board {
     }
   }
 
+  // ---- tasks ----
+  // Public methods open the transaction. The private helpers below do not, so they compose inside one.
+
+  listTasks(filter: TaskFilter = {}): TaskThread[] {
+    return this.listThreads(filter.channelId)
+      .filter((thread): thread is TaskThread => thread.kind === 'task')
+      .filter((thread) => filter.state === undefined || thread.task.status.state === filter.state)
+      .filter((thread) => hasLabels(thread.labels, filter.labels));
+  }
+
+  createTask(input: CreateTaskInput): TaskThread {
+    return this.write(() => this.insertTask(input));
+  }
+
+  /** Creates the Tasks in dependency order, so the oldest Ready one is the first the batch can start with. */
+  createTasks(input: CreateTasksInput): TaskThread[] {
+    return this.write(() => {
+      const { tasks } = input;
+      if (tasks.length === 0) throw new BoardError('invalid', 'Give at least one Task.');
+      const keys = new Set<string>();
+      for (const { key } of tasks) {
+        if (key.trim() === '') throw new BoardError('invalid', 'Every Task in a batch needs a key.');
+        if (keys.has(key)) throw new BoardError('invalid', `The key "${key}" is used twice in this batch.`);
+        keys.add(key);
+      }
+
+      const created = new Map<string, ThreadId>();
+      for (const task of orderByDependencies(tasks)) {
+        // A ref that is a key of the batch means that Task. Anything else must be an existing Task id.
+        const dependsOn = (task.dependsOn ?? []).map((ref) => created.get(ref) ?? (ref as ThreadId));
+        created.set(task.key, this.insertTask({ ...task, dependsOn, channelId: input.channelId, author: input.author }).id);
+      }
+      return tasks.map((task) => this.requireTask(created.get(task.key) as ThreadId));
+    });
+  }
+
+  /** Turns a plain Thread into a Task. A Home thread is never a Task. */
+  convertToTask(
+    threadId: ThreadId,
+    actor: Author,
+    options: { dependsOn?: readonly ThreadId[] | undefined; assignee?: AgentId | null | undefined } = {},
+  ): TaskThread {
+    return this.write(() => {
+      this.requireMayCreateTasks(actor);
+      const thread = this.requireThread(threadId);
+      if (thread.kind === 'home') throw new BoardError('invalid', "A Home thread is never a Task.");
+      if (thread.kind === 'task') throw new BoardError('conflict', 'This Thread is already a Task.');
+
+      const dependsOn = this.requireDependencies(options.dependsOn ?? []);
+      const assignee = this.requireAssignee(options.assignee ?? null);
+      this.db.prepare("update threads set kind = 'task', assignee = ? where id = ?").run(assignee, threadId);
+      const addDependency = this.db.prepare('insert into task_dependencies (thread_id, depends_on) values (?, ?)');
+      for (const dependency of dependsOn) addDependency.run(threadId, dependency);
+      this.saveTaskStatus(threadId, this.initialStatus(dependsOn));
+      return this.recordTaskChange(threadId, `${this.authorName(actor)} made this Thread a Task.`);
+    });
+  }
+
+  claimTask(threadId: ThreadId, actor: Author): TaskThread {
+    return this.runCommand(threadId, actor, { action: 'claim' });
+  }
+
+  /** Claims the oldest Ready Task that has all the given Labels and that this Agent may claim, or returns null. */
+  claimNextReady(agentId: AgentId, options: { labels?: Labels | undefined } = {}): TaskThread | null {
+    return this.write(() => {
+      this.requireAgent(agentId);
+      const next = this.listTasks({ state: 'ready', labels: options.labels }).find(
+        ({ task }) => task.assignee === null || task.assignee === agentId,
+      );
+      return next ? this.applyCommand(next.id, { action: 'claim' }, { kind: 'agent', agentId }) : null;
+    });
+  }
+
+  completeTask(threadId: ThreadId, actor: Author): TaskThread {
+    return this.runCommand(threadId, actor, { action: 'complete' });
+  }
+
+  failTask(threadId: ThreadId, actor: Author, reason: string | null = null): TaskThread {
+    return this.runCommand(threadId, actor, { action: 'fail', reason: reason?.trim() || null });
+  }
+
+  /** The reason is what the Owner reads to know what the Agent needs, so it is required. */
+  blockTask(threadId: ThreadId, actor: Author, reason: string): TaskThread {
+    const trimmed = reason.trim();
+    if (trimmed === '') throw new BoardError('invalid', 'Say what you are blocked on, so the Owner knows what to do.');
+    return this.runCommand(threadId, actor, { action: 'block', reason: trimmed });
+  }
+
+  releaseTask(threadId: ThreadId, actor: Author): TaskThread {
+    return this.runCommand(threadId, actor, { action: 'release' });
+  }
+
+  unblockTask(threadId: ThreadId, actor: Author): TaskThread {
+    return this.runCommand(threadId, actor, { action: 'unblock' });
+  }
+
+  cancelTask(threadId: ThreadId, actor: Author): TaskThread {
+    return this.runCommand(threadId, actor, { action: 'cancel' });
+  }
+
+  reopenTask(threadId: ThreadId, actor: Author): TaskThread {
+    return this.runCommand(threadId, actor, { action: 'reopen' });
+  }
+
+  /** Changes only who may claim next. A current Claim stays. */
+  setAssignee(threadId: ThreadId, actor: Author, assignee: AgentId | null): TaskThread {
+    return this.runCommand(threadId, actor, { action: 'assign', assignee });
+  }
+
+  private runCommand(threadId: ThreadId, actor: Author, command: TaskCommand): TaskThread {
+    return this.write(() => this.applyCommand(threadId, command, actor));
+  }
+
+  /** Asks the transition table, stores its answer, posts the note and wakes Dependents. Runs inside a transaction. */
+  private applyCommand(threadId: ThreadId, command: TaskCommand, actor: Author): TaskThread {
+    const thread = this.requireTask(threadId);
+    const decision = decide(command, thread.task.status, actor, {
+      allDependenciesCompleted: this.allCompleted(thread.task.dependsOn),
+      assignee: thread.task.assignee,
+      agentName: (id) => this.agentName(id),
+      isEnded: (id) => this.getAgent(id)?.status === 'ended',
+    });
+    if (!decision.ok) throw new BoardError(decision.code, decision.message);
+
+    if (command.action === 'assign') {
+      if (command.assignee !== null) this.requireAgent(command.assignee);
+      this.db.prepare('update threads set assignee = ? where id = ?').run(command.assignee, threadId);
+    }
+    this.saveTaskStatus(threadId, decision.status);
+
+    const { status } = thread.task;
+    const note = noteFor(command, {
+      who: this.authorName(actor),
+      byJanko: actor.kind === 'janko',
+      holder: status.state === 'claimed' || status.state === 'blocked' ? this.agentName(status.claimedBy) : null,
+      assignee: command.action === 'assign' && command.assignee !== null ? this.agentName(command.assignee) : null,
+    });
+    const updated = this.recordTaskChange(threadId, note);
+    if (decision.status.state === 'completed') this.promoteDependents(threadId);
+    return updated;
+  }
+
+  /** A Waiting Task whose Dependencies are now all Completed becomes Ready. */
+  private promoteDependents(completedId: ThreadId): void {
+    const waiting = this.db
+      .prepare(
+        `select t.id from task_dependencies d join threads t on t.id = d.thread_id
+         where d.depends_on = ? and t.task_state = 'waiting' order by t.rowid`,
+      )
+      .all(completedId);
+    for (const row of waiting) {
+      const id = row.id as ThreadId;
+      if (!this.allCompleted(this.requireTask(id).task.dependsOn)) continue;
+      this.saveTaskStatus(id, { state: 'ready' });
+      this.recordTaskChange(id, 'Every Dependency is Completed, so this Task is Ready.');
+    }
+  }
+
+  private saveTaskStatus(threadId: ThreadId, status: TaskStatus): void {
+    const columns = taskStatusColumns(status);
+    this.db
+      .prepare('update threads set task_state = ?, claimed_by = ?, blocked_reason = ?, failed_reason = ? where id = ?')
+      .run(columns.taskState, columns.claimedBy, columns.blockedReason, columns.failedReason, threadId);
+  }
+
+  /** Posts Janko's note in the Task thread, then announces the changed thread so a client sees state and note together. */
+  private recordTaskChange(threadId: ThreadId, text: string): TaskThread {
+    const note = this.insertMessage(this.requireTask(threadId), { kind: 'janko' }, { kind: 'note', text });
+    this.db.prepare('update threads set last_activity_at = ? where id = ?').run(note.createdAt, threadId);
+    const updated = this.requireTask(threadId);
+    this.append({ type: 'thread', thread: updated });
+    return updated;
+  }
+
+  private insertTask(input: CreateTaskInput): TaskThread {
+    this.requireChannel(input.channelId);
+    this.requireMayCreateTasks(input.author);
+    const title = input.title.trim();
+    if (title === '') throw new BoardError('invalid', 'A Task needs a title.');
+    const dependsOn = this.requireDependencies(input.dependsOn ?? []);
+    const assignee = this.requireAssignee(input.assignee ?? null);
+
+    const thread = this.insertThread({
+      channelId: input.channelId,
+      title,
+      labels: input.labels ?? {},
+      createdBy: input.author,
+      type: { kind: 'task', status: this.initialStatus(dependsOn), assignee, dependsOn },
+      now: new Date().toISOString(),
+    });
+    this.insertMessage(thread, input.author, { kind: 'text', markdown: input.markdown });
+    return this.requireTask(thread.id);
+  }
+
+  /** Only the Owner and Agents make Tasks. A Guest is outside Janko's control. */
+  private requireMayCreateTasks(author: Author): void {
+    if (author.kind === 'guest' || author.kind === 'janko') {
+      throw new BoardError('forbidden', `${author.kind === 'guest' ? 'A Guest' : 'Janko'} cannot create Tasks.`);
+    }
+  }
+
+  /** Dependencies must be existing Task threads. The Board refuses unknown ids, plain Threads and Home threads. */
+  private requireDependencies(ids: readonly string[]): ThreadId[] {
+    return [...new Set(ids)].map((id) => {
+      const thread = this.getThread(id as ThreadId);
+      if (!thread) {
+        throw new BoardError('invalid', `Unknown Dependency "${id}". Use another Task's key from this batch, or the id of an existing Task.`);
+      }
+      if (thread.kind === 'home') throw new BoardError('invalid', `Dependency ${id} is a Home thread, and a Home thread is never a Task.`);
+      if (thread.kind !== 'task') throw new BoardError('invalid', `Dependency ${id} is a Thread, not a Task.`);
+      return thread.id;
+    });
+  }
+
+  private requireAssignee(assignee: AgentId | null): AgentId | null {
+    if (assignee !== null) this.requireAgent(assignee);
+    return assignee;
+  }
+
+  private initialStatus(dependsOn: readonly ThreadId[]): TaskStatus {
+    return this.allCompleted(dependsOn) ? { state: 'ready' } : { state: 'waiting' };
+  }
+
+  private allCompleted(ids: readonly ThreadId[]): boolean {
+    if (ids.length === 0) return true;
+    const marks = ids.map(() => '?').join(', ');
+    const row = this.db
+      .prepare(`select count(*) as n from threads where task_state = 'completed' and id in (${marks})`)
+      .get(...ids);
+    return Number(row?.n ?? 0) === ids.length;
+  }
+
+  private requireTask(id: ThreadId): TaskThread {
+    const thread = this.requireThread(id);
+    if (thread.kind !== 'task') throw new BoardError('invalid', `Thread ${id} is not a Task.`);
+    return thread;
+  }
+
+  private agentName(id: AgentId): string {
+    return this.getAgent(id)?.name ?? id;
+  }
+
+  private authorName(author: Author): string {
+    switch (author.kind) {
+      case 'owner':
+        return 'The Owner';
+      case 'janko':
+        return 'Janko';
+      case 'agent':
+        return this.agentName(author.agentId);
+      case 'guest':
+        return this.getGuest(author.guestId)?.name ?? author.guestId;
+    }
+  }
+
   // ---- agents (the board side; processes belong to the Agent engine) ----
 
   createAgent(input: CreateAgentInput): Agent {
@@ -453,8 +795,7 @@ export class Board {
         title: name,
         labels: {},
         createdBy: { kind: 'owner' },
-        kind: 'home',
-        agentId: id,
+        type: { kind: 'home', agentId: id },
         now,
       });
       this.db
@@ -477,6 +818,8 @@ export class Board {
       const agent = this.requireAgent(id);
       this.append({ type: 'agent', agent });
       if (agent.handedOffFrom) this.noteHandOff(home, agent.handedOffFrom);
+      // The Claim is part of the same transaction, so a Task that cannot be claimed leaves no Agent behind.
+      if (agent.startedOnTask) this.applyCommand(agent.startedOnTask, { action: 'claim' }, { kind: 'agent', agentId: id });
       return agent;
     });
   }
@@ -499,15 +842,29 @@ export class Board {
     return this.updateAgent(id, 'model', model);
   }
 
-  private updateAgent(id: AgentId, column: 'status' | 'session_id' | 'model', value: string | null): Agent {
+  /** The Owner ends the Agent: it becomes Ended and every Claim it holds is released, in one transaction. */
+  endAgent(id: AgentId): Agent {
     return this.write(() => {
-      this.requireAgent(id);
-      // `column` is one of three literals above, never caller input.
-      this.db.prepare(`update agents set ${column} = ? where id = ?`).run(value, id);
       const agent = this.requireAgent(id);
-      this.append({ type: 'agent', agent });
-      return agent;
+      const ended = agent.status === 'ended' ? agent : this.storeAgentColumn(id, 'status', 'ended');
+      const claims = this.db.prepare('select id from threads where claimed_by = ? order by rowid').all(id);
+      // Janko releases only once the Agent is Ended, which the transition table checks.
+      for (const claim of claims) this.applyCommand(claim.id as ThreadId, { action: 'release' }, { kind: 'janko' });
+      return ended;
     });
+  }
+
+  private updateAgent(id: AgentId, column: 'status' | 'session_id' | 'model', value: string | null): Agent {
+    return this.write(() => this.storeAgentColumn(id, column, value));
+  }
+
+  private storeAgentColumn(id: AgentId, column: 'status' | 'session_id' | 'model', value: string | null): Agent {
+    this.requireAgent(id);
+    // `column` is one of three literals above, never caller input.
+    this.db.prepare(`update agents set ${column} = ? where id = ?`).run(value, id);
+    const agent = this.requireAgent(id);
+    this.append({ type: 'agent', agent });
+    return agent;
   }
 
   private requireAgent(id: AgentId): Agent {
