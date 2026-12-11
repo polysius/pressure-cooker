@@ -192,7 +192,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
 
     route('POST', '/api/dialogs/folder', async (ctx) => {
       const { pickFolder } = options;
-      if (!pickFolder) throw new HttpError(501, 'This Janko cannot open a folder picker.');
+      if (!pickFolder) throw new HttpError(501, 'This server cannot open a folder picker.');
       const { title, defaultPath } = await ctx.optionalBody(pickFolderBody);
       // Two native pickers at once would stack on each other, and the second would hide behind the first.
       if (folderPickerOpen) throw new HttpError(409, 'A folder picker is already open.');

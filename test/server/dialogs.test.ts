@@ -51,9 +51,9 @@ describe('POST /api/dialogs/folder', () => {
     expect((await pick()).status).toBe(200);
   });
 
-  it('answers 501 when this Janko has no picker', async () => {
+  it('answers 501 when this server has no picker', async () => {
     await serverWith();
-    expect(await pick({})).toEqual({ status: 501, json: { error: 'This Janko cannot open a folder picker.' } });
+    expect(await pick({})).toEqual({ status: 501, json: { error: 'This server cannot open a folder picker.' } });
   });
 
   it('answers 400 for a body that does not fit', async () => {

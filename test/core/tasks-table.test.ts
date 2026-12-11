@@ -187,12 +187,12 @@ describe('the Task transition table', () => {
   });
 });
 
-describe('the note Janko posts', () => {
+describe('the note Pressure Cooker posts', () => {
   const who = { who: 'build-2', byJanko: false, holder: 'build-2', assignee: null };
   it('says who did what', () => {
     expect(noteFor({ action: 'claim' }, who)).toBe('build-2 claimed this Task.');
     expect(noteFor({ action: 'block', reason: 'need the API key' }, who)).toBe('Blocked by build-2: need the API key');
     expect(noteFor({ action: 'fail', reason: null }, who)).toBe('build-2 failed this Task.');
-    expect(noteFor({ action: 'release' }, { ...who, who: 'Janko', byJanko: true })).toBe('build-2 was Ended, so this Task was released.');
+    expect(noteFor({ action: 'release' }, { ...who, who: 'Pressure Cooker', byJanko: true })).toBe('build-2 was Ended, so this Task was released.');
   });
 });

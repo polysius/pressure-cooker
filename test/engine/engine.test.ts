@@ -63,8 +63,8 @@ afterEach(async () => {
 function setup(options: SetupOptions = {}): Harness {
   const board = openBoard(':memory:');
   const channel = board.createChannel({ name: 'build' });
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-engine-project-'));
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-engine-data-'));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-engine-project-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-engine-data-'));
   const logFile = path.join(dataDir, 'fake-claude.log');
   const engine = new AgentEngine({
     board,
@@ -214,8 +214,8 @@ describe('starting an Agent', () => {
     expect(flagValue(start?.argv, '--permission-mode')).toBe('bypassPermissions');
     expect(start?.argv).not.toContain('--resume');
     expect(start?.argv).not.toContain('--model');
-    // Only the Owner's CLAUDE_CONFIG_DIR gets through. JANKO names would come from the machine running the tests.
-    expect(start?.envNames?.filter((name) => !name.startsWith('JANKO'))).toEqual(['CLAUDE_CONFIG_DIR']);
+    // Only the Owner's CLAUDE_CONFIG_DIR gets through. PRESSURE_COOKER names would come from the machine running the tests.
+    expect(start?.envNames?.filter((name) => !name.startsWith('PRESSURE_COOKER'))).toEqual(['CLAUDE_CONFIG_DIR']);
 
     const prompt = flagValue(start?.argv, '--append-system-prompt') ?? '';
     expect(prompt).toContain('ada');
@@ -225,8 +225,8 @@ describe('starting an Agent', () => {
     const mcpConfigPath = flagValue(start?.argv, '--mcp-config') ?? '';
     const mcpConfig = JSON.parse(fs.readFileSync(mcpConfigPath, 'utf8'));
     expect(mcpConfig.mcpServers.janko.env).toMatchObject({
-      JANKO_AGENT_ID: agent.id,
-      JANKO_URL: 'http://127.0.0.1:4317',
+      PRESSURE_COOKER_AGENT_ID: agent.id,
+      PRESSURE_COOKER_URL: 'http://127.0.0.1:4317',
       SOMETHING_FOR_MCP: '1',
     });
 
@@ -345,15 +345,15 @@ describe('Deliveries are acknowledged by claude, not by the write', () => {
   });
 
   it('keeps the brief pending when claude cannot be started, and a later start sends it', async () => {
-    const missing = path.join(os.tmpdir(), 'janko-no-such-claude');
+    const missing = path.join(os.tmpdir(), 'pressure-cooker-no-such-claude');
     const claude: ClaudeCommand = { command: missing, prefixArgs: [] };
     const h = setup({ claude });
     const agent = h.createAgent();
     h.say(agent, 'the brief');
     await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the start failure note');
 
-    expect(notes(h, agent)[0]).toContain('Janko could not start `claude`');
-    expect(notes(h, agent)[0]).toContain('JANKO_CLAUDE_COMMAND');
+    expect(notes(h, agent)[0]).toContain('Pressure Cooker could not start `claude`');
+    expect(notes(h, agent)[0]).toContain('PRESSURE_COOKER_CLAUDE_COMMAND');
     expect(deliveryStates(h, agent)).toEqual(['pending']);
 
     claude.command = process.execPath;
@@ -470,7 +470,7 @@ describe('tool lines that never get a result', () => {
     expect(toolLines(h, agent)).toEqual([['Bash', 'Stopped before it finished.', true]]);
   });
 
-  it('are closed with an error when Janko shuts down', async () => {
+  it('are closed with an error when Pressure Cooker shuts down', async () => {
     const h = setup();
     const agent = h.createAgent();
     await startLongStep(h, agent);
@@ -944,8 +944,8 @@ describe('failures', () => {
     h.say(agent, 'hello');
     await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the start failure note');
 
-    expect(notes(h, agent)[0]).toContain('Janko could not start `claude`');
-    expect(notes(h, agent)[0]).toContain('JANKO_CLAUDE_COMMAND');
+    expect(notes(h, agent)[0]).toContain('Pressure Cooker could not start `claude`');
+    expect(notes(h, agent)[0]).toContain('PRESSURE_COOKER_CLAUDE_COMMAND');
   });
 });
 
@@ -992,7 +992,7 @@ describe('shutting down', () => {
 });
 
 describe('Deliveries from elsewhere on the Board', () => {
-  it("reach an Agent with a [Janko] header that names the author and the thread", async () => {
+  it("reach an Agent with a [Pressure Cooker] header that names the author and the thread", async () => {
     const h = setup();
     const ada = await startAndAnswer(h, 'hello', 'ada');
     const bob = h.board.createAgent({ name: 'bob', channelId: h.channel.id, projectFolder: h.folder, model: null, effort: null });
@@ -1001,7 +1001,7 @@ describe('Deliveries from elsewhere on the Board', () => {
     await until(() => h.replies(ada).length === 2, 'the answer to bob');
 
     const reply = h.replies(ada)[1] ?? '';
-    expect(reply).toContain('[Janko] bob (an Agent) wrote in the thread');
+    expect(reply).toContain('[Pressure Cooker] bob (an Agent) wrote in the thread');
     expect(reply).toContain('can you review my PR?');
     expect(reply).toContain('janko `reply` tool');
     expect(reply).toContain(ada.homeThreadId);
@@ -1014,7 +1014,7 @@ describe('Deliveries from elsewhere on the Board', () => {
     await until(() => h.replies(agent).length === 1, 'the answer');
 
     expect(h.replies(agent)).toEqual(['ok: /grill-with-docs build me a thing']);
-    expect(h.stdin().some((entry) => entry.line?.includes('[Janko]'))).toBe(false);
+    expect(h.stdin().some((entry) => entry.line?.includes('[Pressure Cooker]'))).toBe(false);
   });
 });
 
@@ -1258,7 +1258,7 @@ describe('the status follows from the facts', () => {
     expect(h.stdin().some((entry) => entry.pid === h.starts()[1]?.pid && entry.line?.includes('after stop'))).toBe(true);
   });
 
-  it('does not run a dropped Message when Janko quits and starts again on the same Board', async () => {
+  it('does not run a dropped Message when Pressure Cooker quits and starts again on the same Board', async () => {
     const h = setup({ redeliverMs: 5000 });
     const agent = h.createAgent();
     h.say(agent, '[tool 300] [drop] first');

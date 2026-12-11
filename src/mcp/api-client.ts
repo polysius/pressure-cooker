@@ -1,4 +1,4 @@
-// A typed client of the Janko HTTP API for the MCP server. Every response is parsed here, at the boundary,
+// A typed client of the Pressure Cooker HTTP API for the MCP server. Every response is parsed here, at the boundary,
 // so the tools work with checked types. It imports only the codec's schemas, so the MCP bundle stays small.
 import { z } from 'zod';
 import {
@@ -76,14 +76,14 @@ export interface NewTask {
 }
 
 /** The API refused a request, or could not be reached. The message is fit to show the Agent. */
-export class JankoApiError extends Error {}
+export class BoardApiError extends Error {}
 
 const errorBodySchema = z.object({ error: z.string() });
 
-/** Who is writing: an id, or a way to get one on the first call, which a Guest needs when Janko was not running at its start. */
+/** Who is writing: an id, or a way to get one on the first call, which a Guest needs when Pressure Cooker was not running at its start. */
 export type Caller = string | (() => Promise<string>);
 
-export class JankoApi {
+export class BoardApi {
   /** `caller` is the Agent's or Guest's id, sent as X-Janko-As so the Board knows who is writing. */
   constructor(
     private readonly baseUrl: string,
@@ -97,7 +97,7 @@ export class JankoApi {
 
   /** Registers a Guest by name. Registering the same name again returns the same Guest. */
   static async registerGuest(baseUrl: string, name: string) {
-    return new JankoApi(baseUrl, 'owner').request('POST', '/api/guests', guestSchema, { name });
+    return new BoardApi(baseUrl, 'owner').request('POST', '/api/guests', guestSchema, { name });
   }
 
   board(): Promise<BoardView> {
@@ -183,16 +183,16 @@ export class JankoApi {
       });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new JankoApiError(`Cannot reach Janko at ${this.baseUrl}. Is the Janko app running?`);
+      throw new BoardApiError(`Cannot reach Pressure Cooker at ${this.baseUrl}. Is the Pressure Cooker app running?`);
     }
 
     const json: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const parsed = errorBodySchema.safeParse(json);
-      throw new JankoApiError(parsed.success ? parsed.data.error : `Janko answered ${response.status}`);
+      throw new BoardApiError(parsed.success ? parsed.data.error : `Pressure Cooker answered ${response.status}`);
     }
     const parsed = schema.safeParse(json);
-    if (!parsed.success) throw new JankoApiError(`Janko sent an answer this tool does not understand: ${parsed.error.message}`);
+    if (!parsed.success) throw new BoardApiError(`Pressure Cooker sent an answer this tool does not understand: ${parsed.error.message}`);
     return parsed.data;
   }
 }

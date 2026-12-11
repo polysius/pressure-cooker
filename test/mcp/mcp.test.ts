@@ -1,11 +1,11 @@
-// The Janko MCP server over the SDK's in-memory transport, against a real Janko API server on port 0.
+// The `janko` MCP server over the SDK's in-memory transport, against a real Pressure Cooker API server on port 0.
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openBoard, type Board } from '../../src/core/board';
 import type { Agent, Channel } from '../../src/core/model';
-import { JankoApi } from '../../src/mcp/api-client';
+import { BoardApi } from '../../src/mcp/api-client';
 import { defaultGuestName, lazyGuestId } from '../../src/mcp/guest';
 import { createJankoMcpServer, type Identity } from '../../src/mcp/server';
 import { startServer, type RunningServer } from '../../src/server/server';
@@ -32,7 +32,7 @@ function newAgent(name: string): Agent {
   return board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code\\app', model: null, effort: null });
 }
 
-async function connect(who: Identity, api: JankoApi): Promise<Client> {
+async function connect(who: Identity, api: BoardApi): Promise<Client> {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createJankoMcpServer(api, who).connect(serverSide);
   const client = new Client({ name: 'test', version: '1.0.0' });
@@ -41,11 +41,11 @@ async function connect(who: Identity, api: JankoApi): Promise<Client> {
   return client;
 }
 
-const asAgent = (agent: Agent) => connect({ kind: 'agent', id: agent.id }, new JankoApi(server.url, agent.id));
+const asAgent = (agent: Agent) => connect({ kind: 'agent', id: agent.id }, new BoardApi(server.url, agent.id));
 
 async function guestClient(name: string): Promise<Client> {
-  const guest = await JankoApi.registerGuest(server.url, name);
-  return connect({ kind: 'guest' }, new JankoApi(server.url, guest.id));
+  const guest = await BoardApi.registerGuest(server.url, name);
+  return connect({ kind: 'guest' }, new BoardApi(server.url, guest.id));
 }
 
 async function use(client: Client, name: string, args: Record<string, unknown> = {}) {
@@ -203,8 +203,8 @@ describe('writing to the Board', () => {
   });
 });
 
-describe('a Guest that starts before Janko is running', () => {
-  /** An address nothing listens on, until a Janko is started there. */
+describe('a Guest that starts before Pressure Cooker is running', () => {
+  /** An address nothing listens on, until a Pressure Cooker is started there. */
   async function freePort(): Promise<number> {
     const probe = await startServer({ board: openBoard(':memory:'), port: 0 });
     const { port } = probe;
@@ -212,14 +212,14 @@ describe('a Guest that starts before Janko is running', () => {
     return port;
   }
 
-  it('keeps running, answers tool calls with a clear error, and works once Janko is up', async () => {
+  it('keeps running, answers tool calls with a clear error, and works once Pressure Cooker is up', async () => {
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
-    const client = await connect({ kind: 'guest' }, new JankoApi(url, lazyGuestId(url, 'guest-early')));
+    const client = await connect({ kind: 'guest' }, new BoardApi(url, lazyGuestId(url, 'guest-early')));
 
     const down = await use(client, 'list_channels');
     expect(down.isError).toBe(true);
-    expect(down.text).toContain('Cannot reach Janko');
+    expect(down.text).toContain('Cannot reach Pressure Cooker');
     expect(board.listGuests()).toEqual([]);
 
     const late = await startServer({ board, port });
@@ -249,8 +249,8 @@ describe('the default Guest name', () => {
 
 describe('Guests', () => {
   it('register by name, keep the same identity for the same name, and write as a Guest', async () => {
-    const first = await JankoApi.registerGuest(server.url, 'guest-notes');
-    const again = await JankoApi.registerGuest(server.url, 'guest-notes');
+    const first = await BoardApi.registerGuest(server.url, 'guest-notes');
+    const again = await BoardApi.registerGuest(server.url, 'guest-notes');
     expect(again.id).toBe(first.id);
     expect(board.listGuests().map((g) => g.name)).toEqual(['guest-notes']);
 

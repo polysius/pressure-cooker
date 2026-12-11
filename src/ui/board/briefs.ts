@@ -1,4 +1,4 @@
-// How the new-Agent form builds a brief: the Channel's Starter first, then what the Owner or Janko adds.
+// How the new-Agent form builds a brief: the Channel's Starter first, then what the Owner or Pressure Cooker adds.
 import type { Channel, Starter } from '../../core/model';
 import { channelLabel } from './names';
 

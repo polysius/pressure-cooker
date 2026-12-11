@@ -1,6 +1,6 @@
-// Builds Janko into dist/:
+// Builds Pressure Cooker into dist/:
 //   dist/main.cjs  the Electron main process (board core, API, Agent engine)
-//   dist/mcp.cjs   the Janko MCP server that Agents and Guests start over stdio
+//   dist/mcp.cjs   the `janko` MCP server that Agents and Guests start over stdio
 //   dist/ui/      the React UI, served by the board core's HTTP server
 import { build as esbuild } from 'esbuild';
 import { build as viteBuild } from 'vite';

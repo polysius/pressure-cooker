@@ -36,7 +36,7 @@ export interface ClaudeProcessOptions {
 
 /**
  * The environment an Agent runs in. Claude Code and Anthropic variables are dropped, so an Agent never inherits
- * the Claude Code session Janko was started from and always runs on the Owner's own login.
+ * the Claude Code session Pressure Cooker was started from and always runs on the Owner's own login.
  * Windows variable names are case-insensitive, so the match is too.
  */
 export function cleanClaudeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -126,7 +126,7 @@ export class ClaudeProcess {
   /** Ends the current step. The process stays alive. */
   interrupt(): void {
     this.interruptCount += 1;
-    if (this.alive) this.child?.stdin?.write(encodeInterrupt(`janko-interrupt-${this.interruptCount}`));
+    if (this.alive) this.child?.stdin?.write(encodeInterrupt(`interrupt-${this.interruptCount}`));
   }
 
   /** Kills the process and everything it started. claude starts MCP servers as children, so killing only claude leaves them running. */

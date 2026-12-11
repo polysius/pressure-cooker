@@ -43,13 +43,13 @@ export class AgentEngine {
     };
   }
 
-  /** Starts listening to the Board. `jankoUrl` is where Agents' MCP servers reach the Board's API. */
-  start(jankoUrl: string): void {
+  /** Starts listening to the Board. `boardUrl` is where Agents' MCP servers reach the Board's API. */
+  start(boardUrl: string): void {
     this.launch = {
       claude: this.options.claude,
       mcp: this.options.mcp,
       dataDir: this.options.dataDir,
-      jankoUrl,
+      boardUrl,
       baseEnv: this.options.baseEnv ?? process.env,
     };
     // The processes of the last run are gone, so a tool line it left open will never get its result.

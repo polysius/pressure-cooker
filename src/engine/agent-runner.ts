@@ -11,7 +11,7 @@ import { deliveryText } from './delivery-text';
 import { echoMatches, streamJsonArgs, type ClaudeOutput } from './protocol';
 import { buildSystemPrompt } from './system-prompt';
 
-/** How the Janko MCP server is started for each Agent, as an entry in its `--mcp-config` file. */
+/** How the `janko` MCP server is started for each Agent, as an entry in its `--mcp-config` file. */
 export interface McpLaunch {
   command: string;
   /** The built MCP script, `dist/mcp.cjs`. */
@@ -25,7 +25,7 @@ export interface LaunchConfig {
   mcp: McpLaunch;
   /** Where the `mcp/<agentId>.json` config files go. */
   dataDir: string;
-  jankoUrl: string;
+  boardUrl: string;
   /** The environment to clean and give to claude. */
   baseEnv: NodeJS.ProcessEnv;
 }
@@ -357,14 +357,14 @@ export class AgentRunner {
 
   private writeMcpConfig(agent: Agent): string {
     const file = path.join(this.launch.dataDir, 'mcp', `${agent.id}.json`);
-    const { mcp, jankoUrl } = this.launch;
+    const { mcp, boardUrl } = this.launch;
     const config = {
       mcpServers: {
         janko: {
           type: 'stdio',
           command: mcp.command,
           args: mcp.args,
-          env: { ...mcp.env, JANKO_URL: jankoUrl, JANKO_AGENT_ID: agent.id },
+          env: { ...mcp.env, PRESSURE_COOKER_URL: boardUrl, PRESSURE_COOKER_AGENT_ID: agent.id },
         },
       },
     };
@@ -581,7 +581,7 @@ export class AgentRunner {
     if (entries.length === 0) return;
     this.board.markDeliveriesSent(this.agentId, entries.map((entry) => entry.messageId));
     for (const entry of entries) {
-      console.error(JSON.stringify({ event: 'janko.echo-unmatched', agentId: this.agentId, messageId: entry.messageId }));
+      console.error(JSON.stringify({ event: 'pressure-cooker.echo-unmatched', agentId: this.agentId, messageId: entry.messageId }));
     }
   }
 
@@ -688,9 +688,9 @@ export class AgentRunner {
     }
     // Node cannot start a Windows .cmd shim directly, and that is how npm installs `claude`.
     const hint = /EINVAL|ENOENT/.test(info.startError)
-      ? ' Make sure `claude` is installed and on PATH. On Windows, set JANKO_CLAUDE_COMMAND to the full path of `claude.exe`.'
+      ? ' Make sure `claude` is installed and on PATH. On Windows, set PRESSURE_COOKER_CLAUDE_COMMAND to the full path of `claude.exe`.'
       : '';
-    return `Janko could not start \`claude\` (${info.startError}).${hint}`;
+    return `Pressure Cooker could not start \`claude\` (${info.startError}).${hint}`;
   }
 
   /** A tool line whose result never came would show Running for ever, so close it with an error. */

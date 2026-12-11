@@ -105,7 +105,7 @@ export function describeStatus(status: TaskStatus, agentName: (id: AgentId) => s
   return stateWords[status.state];
 }
 
-/** Why this author may not take this row, or null if they may. Janko's own release is allowed only for an Ended holder. */
+/** Why this author may not take this row, or null if they may. Pressure Cooker's own release is allowed only for an Ended holder. */
 function identityRefusal(who: Who, actor: Author, status: TaskStatus, command: TaskCommand, facts: TaskFacts): string | null {
   switch (who) {
     case 'owner':
@@ -122,7 +122,7 @@ function identityRefusal(who: Who, actor: Author, status: TaskStatus, command: T
     case 'holder-or-janko': {
       const holder = holderOf(status);
       if (actor.kind === 'janko') {
-        return facts.isEnded(holder) ? null : 'Janko releases a Claim only when its Agent is Ended.';
+        return facts.isEnded(holder) ? null : 'Pressure Cooker releases a Claim only when its Agent is Ended.';
       }
       if (actor.kind === 'agent' && actor.agentId === holder) return null;
       return `Only ${facts.agentName(holder)}, who holds the Claim, can ${command.action} this Task.`;
@@ -130,7 +130,7 @@ function identityRefusal(who: Who, actor: Author, status: TaskStatus, command: T
   }
 }
 
-const authorWords: Record<Author['kind'], string> = { owner: 'The Owner', agent: 'An Agent', guest: 'A Guest', janko: 'Janko' };
+const authorWords: Record<Author['kind'], string> = { owner: 'The Owner', agent: 'An Agent', guest: 'A Guest', janko: 'Pressure Cooker' };
 
 /**
  * The one place that answers "may this author do this to this Task, and what does it become?".
@@ -156,17 +156,17 @@ export function decide(command: TaskCommand, status: TaskStatus, actor: Author, 
 }
 
 export interface NoteNames {
-  /** Who did it: "The Owner", an Agent's name or "Janko". */
+  /** Who did it: "The Owner", an Agent's name or "Pressure Cooker". */
   who: string;
   /** The Agent that held the Claim before the change, if any. */
   holder: string | null;
-  /** True when Janko made the change, which only happens when an Ended Agent's Claim is released. */
+  /** True when Pressure Cooker made the change, which only happens when an Ended Agent's Claim is released. */
   byJanko: boolean;
   /** The Agent named as Assignee by an `assign` command. */
   assignee: string | null;
 }
 
-/** The short line Janko posts in the Task thread after a change. Notes are never Delivered. */
+/** The short line Pressure Cooker posts in the Task thread after a change. Notes are never Delivered. */
 export function noteFor(command: TaskCommand, names: NoteNames): string {
   const { who } = names;
   switch (command.action) {

@@ -30,7 +30,7 @@ describe('killing a process tree', () => {
 
   it('ends the process itself when taskkill cannot be started', async () => {
     const child = startSleeper();
-    const missing: TreeKiller = () => spawn('janko-no-such-taskkill', [], { stdio: 'ignore' });
+    const missing: TreeKiller = () => spawn('pressure-cooker-no-such-taskkill', [], { stdio: 'ignore' });
 
     const exited = ended(child);
     killTree(child, missing);

@@ -1,11 +1,11 @@
-// The Janko MCP server: the tools an Agent or Guest uses to read and post on the Board.
-// It is built over a JankoApi, so tests can run it in memory and the stdio entry (janko-mcp.ts) stays thin.
+// The `janko` MCP server: the tools an Agent or Guest uses to read and post on the Board.
+// It is built over a BoardApi, so tests can run it in memory and the stdio entry (janko-mcp.ts) stays thin.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { taskStates } from '../core/tasks';
 import type { AgentId, ChannelId, ThreadId } from '../core/model';
-import { JankoApi, JankoApiError, type BoardView, type Channel, type Message, type Thread } from './api-client';
+import { BoardApi, BoardApiError, type BoardView, type Channel, type Message, type Thread } from './api-client';
 import {
   cursorLine,
   formatChannels,
@@ -19,7 +19,7 @@ import {
 
 /**
  * Who is using these tools. Only Agents get set_labels and Labels on post. A Guest has no id here, because it
- * registers on its first call: `JankoApi.callerId()` is the id of either kind.
+ * registers on its first call: `BoardApi.callerId()` is the id of either kind.
  */
 export type Identity = { kind: 'agent'; id: AgentId } | { kind: 'guest' };
 
@@ -44,7 +44,7 @@ function findChannel(board: BoardView, wanted: string): Channel {
   const channel = board.channels.find((c) => c.id === wanted || c.name === name);
   if (channel) return channel;
   const known = board.channels.map((c) => `#${c.name}`).join(', ') || 'none yet';
-  throw new JankoApiError(`No channel "${wanted}". Channels: ${known}.`);
+  throw new BoardApiError(`No channel "${wanted}". Channels: ${known}.`);
 }
 
 /** A label filter is `key=value`, or just `key` for any value. */
@@ -62,12 +62,12 @@ function isNewTextFromOthers(message: Message, selfId: string, threadId: ThreadI
   return !isSelf;
 }
 
-export function createJankoMcpServer(api: JankoApi, who: Identity): McpServer {
+export function createJankoMcpServer(api: BoardApi, who: Identity): McpServer {
   const server = new McpServer({ name: 'janko', version: '1.0.0' });
 
   server.registerTool(
     'list_channels',
-    { description: 'List the Channels on the Janko Board, with their ids and Project folders.' },
+    { description: 'List the Channels on the Pressure Cooker Board, with their ids and Project folders.' },
     () => reply(async () => formatChannels((await api.board()).channels)),
   );
 
@@ -92,7 +92,7 @@ export function createJankoMcpServer(api: JankoApi, who: Identity): McpServer {
   server.registerTool(
     'read_messages',
     {
-      description: "Read a Thread's Messages and Janko's notes. Tool calls are left out unless you ask for them.",
+      description: "Read a Thread's Messages and Pressure Cooker's notes. Tool calls are left out unless you ask for them.",
       inputSchema: {
         thread_id: z.string().describe('The Thread id, such as th_abc.'),
         include_tool_calls: z.boolean().optional().describe('Also show the tool calls Agents made. Default false.'),
@@ -180,7 +180,7 @@ export function createJankoMcpServer(api: JankoApi, who: Identity): McpServer {
       }),
   );
 
-  // A Guest is outside Janko's control, so it only reads and writes Messages.
+  // A Guest is outside Pressure Cooker's control, so it only reads and writes Messages.
   if (who.kind === 'agent') {
     server.registerTool(
       'set_labels',
@@ -204,13 +204,13 @@ function findAgentId(board: BoardView, wanted: string): string {
   const agent = board.agents.find((a) => a.id === wanted || a.name === wanted);
   if (!agent) {
     const known = board.agents.map((a) => a.name).join(', ') || 'none yet';
-    throw new JankoApiError(`No agent "${wanted}". Agents: ${known}.`);
+    throw new BoardApiError(`No agent "${wanted}". Agents: ${known}.`);
   }
   return agent.id;
 }
 
 /** Claims run on the API's long poll, a minute at a time, so one tool call can wait far longer than one request may. */
-async function claimNextReady(api: JankoApi, labels: Record<string, string> | undefined, waitSeconds: number, signal: AbortSignal) {
+async function claimNextReady(api: BoardApi, labels: Record<string, string> | undefined, waitSeconds: number, signal: AbortSignal) {
   const deadline = Date.now() + waitSeconds * 1000;
   for (;;) {
     const remainingSeconds = Math.max(0, (deadline - Date.now()) / 1000);
@@ -220,7 +220,7 @@ async function claimNextReady(api: JankoApi, labels: Record<string, string> | un
 }
 
 /** Tasks are for Agents. A Guest cannot Claim, so none of these are registered for one. */
-function registerTaskTools(server: McpServer, api: JankoApi): void {
+function registerTaskTools(server: McpServer, api: BoardApi): void {
   const taskId = z.string().describe('The Task id, such as th_abc.');
 
   /** Runs a Task command and answers with the Task's new state, so the Agent sees what changed. */

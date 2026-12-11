@@ -12,7 +12,7 @@ export function authorName(author: Author, board: BoardView): string {
     case 'guest':
       return `${board.guests.find((g) => g.id === author.guestId)?.name ?? 'a Guest'} (Guest)`;
     case 'janko':
-      return 'Janko';
+      return 'Pressure Cooker';
   }
 }
 
