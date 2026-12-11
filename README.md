@@ -62,6 +62,15 @@ When you ask it to build, @janko writes a brief from the grilling, with the path
 
 With the switch on, the build starts as the first Message of a Fresh session in the same folder, so it begins from the brief and the docs rather than the whole grilling conversation. With the switch off, it goes to the Agent you have been talking to, and only while that Agent is Idle: Run is greyed out and a `yes` is refused until it finishes. A `yes` runs only the card you are looking at, so if @janko posts a newer card just before you reply, Pressure Cooker asks you to read it first. Starting a Fresh session ends a card that is still waiting. The card is the only way an Agent's words become your Message, because skills like poteto-mode are marked as yours to start ([ADR 0007](docs/adr/0007-owner-only-skills-through-a-run-card.md)).
 
+## The Inbox
+
+The **Inbox** at the top of the sidebar lists what needs you, with a count:
+
+- **Mention:** an Agent wrote your Handle, `@owner` unless you change it in **Settings**. @janko is told to write it whenever it needs a decision from you. A Mention also shows a Windows notification.
+- **Your turn:** a Thread's Agent finished working and you haven't looked at that Thread since. Windows shows its "is idle" notification as before.
+
+Click an item to open its Thread in the side pane, and the item clears once the Thread is in view. A Thread you are already looking at never gains an item. A change to your Handle reaches an Agent the next time its process starts.
+
 ## Folders
 
 Everything lives in one root folder, `%USERPROFILE%\Pressure Cooker` unless you change it in **Settings**. Each Channel has a folder there, and each Thread with an Agent has a folder inside its Channel's folder, named from the Thread's first line. The Agent works in that folder. Pressure Cooker makes these folders itself, and makes any that are missing again when it starts. Renaming a Channel or a Thread changes only its label, never its folder.
