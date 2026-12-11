@@ -131,6 +131,11 @@ interface Running {
   /** Whether claude has echoed a Message since the current turn started. A turn that never does was not caused by stdin: it is the wake. */
   turnHadInput: boolean;
   /**
+   * Whether this process has started a turn yet. A cold start can take longer than the redeliver wait (about 8 s in
+   * ADR 0002), so a Message written before then is not given up on: the first turn is the one that reads it.
+   */
+  ready: boolean;
+  /**
    * True while the session is new and no turn has ended on it. Claude saves a session only once a turn ends,
    * so `--resume` of one that never did fails.
    */
@@ -340,6 +345,7 @@ export class AgentRunner {
       expectedDuplicateEchoes: [],
       turnHadInput: false,
       sessionUnsaved: agent.sessionId === null,
+      ready: false,
       idleTimer: null,
       redeliverTimer: null,
       wakeTimer: null,
@@ -392,7 +398,7 @@ export class AgentRunner {
     if (written === 0) return;
     // With no turn running, claude owes us one for what we wrote. A new Message may be the one that starts it, so it
     // gets the whole wait again. If no turn ever comes, the wait ends in a re-send and then in giving up.
-    if (!phase.facts.turnInFlight) this.armRedeliverTimer(phase);
+    if (phase.ready && !phase.facts.turnInFlight) this.armRedeliverTimer(phase);
     this.factsChanged(phase);
   }
 
@@ -467,6 +473,7 @@ export class AgentRunner {
   }
 
   private onTurnStarted(phase: Running): void {
+    phase.ready = true;
     phase.facts.turnInFlight = true;
     phase.turnHadInput = false;
     // A turn that starts while Messages we wrote are unread is the turn that reads them, not the wake, which still

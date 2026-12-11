@@ -1022,6 +1022,22 @@ describe('the status follows from the facts', () => {
   const wakeText = 'background task finished';
   const slowStart = path.join(import.meta.dirname, '..', 'slow-start-claude.mjs');
 
+  it('does not write the brief again when a cold start outlasts the redeliver wait', async () => {
+    const h = setup({
+      redeliverMs: 300,
+      claude: { command: process.execPath, prefixArgs: [slowStart] },
+      env: { SLOW_START_MS: '1500' },
+    });
+    const agent = h.createAgent();
+    h.say(agent, 'hello');
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the reply after a slow start');
+    await pause(500);
+
+    expect(h.stdin()).toHaveLength(1);
+    expect(h.replies(agent)).toEqual(['ok: hello']);
+    expect(deliveryStates(h, agent)).toEqual(['sent']);
+  });
+
   it('Stop with a step in flight and a background task running kills the process and goes Idle', async () => {
     const h = setup();
     const agent = h.createAgent();
@@ -1322,12 +1338,13 @@ describe('the status follows from the facts', () => {
 
   it('writes a Message claude never starts a turn for once more, then gives up and goes Idle', async () => {
     const h = setup({ redeliverMs: 300 });
-    const agent = h.createAgent();
-    h.say(agent, '[swallow] hello');
-    await until(() => h.status(agent) === 'idle' && deliveryStates(h, agent)[0] === 'sent', 'Idle after the re-send', 5000);
+    // The process has already run a turn: a brand-new one is waited on instead, because a cold start looks the same.
+    const agent = await startAndAnswer(h, 'hello');
+    h.say(agent, '[swallow] are you there');
+    await until(() => h.status(agent) === 'idle' && deliveryStates(h, agent)[1] === 'sent', 'Idle after the re-send', 5000);
 
-    expect(h.stdin()).toHaveLength(2);
-    expect(h.replies(agent)).toEqual([]);
+    expect(h.stdin()).toHaveLength(3);
+    expect(h.replies(agent)).toEqual(['ok: hello']);
   });
 
   it('answers the Owner\'s second identical Message instead of marking it sent from the echo of a duplicate', async () => {
