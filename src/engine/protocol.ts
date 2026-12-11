@@ -67,7 +67,7 @@ const backgroundTasksLine = z.object({
 
 const resultLine = z.object({ is_error: z.boolean(), result: z.string().optional() });
 
-/** Parses one stdout line. Lines Janko does not use, including a subagent's inner steps, give no output. */
+/** Parses one stdout line. Lines Pressure Cooker does not use, including a subagent's inner steps, give no output. */
 export function parseOutputLine(line: string): ClaudeOutput[] {
   let json: unknown;
   try {

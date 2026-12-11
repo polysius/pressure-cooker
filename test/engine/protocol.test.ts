@@ -172,7 +172,7 @@ describe('matching an echo to the Message it reads', () => {
   });
 
   test('plain and multi-line text match as written, as the recordings show', () => {
-    const header = '[Janko] Agent ada wrote in Task "Fix it" (thread th_1, #build):\n\nPlease say ACK.';
+    const header = '[Pressure Cooker] Agent ada wrote in Task "Fix it" (thread th_1, #build):\n\nPlease say ACK.';
     expect(echoMatches(header, header)).toBe(true);
     expect(echoMatches('  spaced  \n', '  spaced  \n')).toBe(true);
   });

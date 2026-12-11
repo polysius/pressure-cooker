@@ -15,7 +15,7 @@ export type Seq = Brand<number, 'Seq'>;
 /** ISO 8601 timestamp. */
 export type Timestamp = string;
 
-/** Who wrote a Message or made a change. `janko` is Janko itself, for plain notes such as an expired sign-in. */
+/** Who wrote a Message or made a change. `janko` is Pressure Cooker itself, for plain notes such as an expired sign-in. */
 export type Author =
   | { kind: 'owner' }
   | { kind: 'agent'; agentId: AgentId }
@@ -87,7 +87,7 @@ export type Thread = {
 /**
  * What a Message carries. Only `text` is a Message in the glossary's sense and only `text` is ever Delivered.
  * `tool` is one tool call an Agent made, shown collapsed in its Home thread; its output arrives later.
- * `note` is a one-line notice from Janko, such as a status change or a Hand-off.
+ * `note` is a one-line notice from Pressure Cooker, such as a status change or a Hand-off.
  */
 export type MessageBody =
   | { kind: 'text'; markdown: string }
@@ -133,7 +133,7 @@ export interface Guest {
 }
 
 export interface Settings {
-  /** Loop guard: Deliveries in a row from other Agents or Guests before Janko holds further ones. */
+  /** Loop guard: Deliveries in a row from other Agents or Guests before Pressure Cooker holds further ones. */
   loopLimit: number;
   /** Minutes an Agent may stay Idle before its process stops. */
   idleTimeoutMinutes: number;

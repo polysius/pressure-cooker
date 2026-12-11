@@ -1,6 +1,6 @@
 name: CI
 
-# Janko is a Windows desktop app, so the checks run on Windows with the Node version the app needs.
+# Pressure Cooker is a Windows desktop app, so the checks run on Windows with the Node version the app needs.
 # scripts/smoke.mjs starts the Electron window and stays a local check.
 on:
   push:

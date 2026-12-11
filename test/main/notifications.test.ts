@@ -1,4 +1,4 @@
-// Which Board events notify the Owner, and that starting Janko stays quiet.
+// Which Board events notify the Owner, and that starting Pressure Cooker stays quiet.
 import { describe, expect, it } from 'vitest';
 import { openBoard } from '../../src/core/board';
 import type { Agent, AgentId, BoardEvent, ChannelId, Thread, ThreadId } from '../../src/core/model';

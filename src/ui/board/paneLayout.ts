@@ -7,7 +7,7 @@ export interface PaneLayout {
   threadCollapsed: boolean;
 }
 
-export const STORAGE_KEY = 'janko.paneLayout.v1';
+export const STORAGE_KEY = 'pressure-cooker.paneLayout.v1';
 
 export const SIDEBAR_MIN = 180;
 export const SIDEBAR_MAX = 420;

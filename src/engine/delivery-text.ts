@@ -6,7 +6,7 @@ export interface DeliveryTextInput {
   thread: Thread;
   channel: Channel;
   author: Author;
-  /** The name to show for an Agent or Guest author. Unused for the Owner and Janko. */
+  /** The name to show for an Agent or Guest author. Unused for the Owner and Pressure Cooker. */
   authorName: string;
   markdown: string;
 }
@@ -20,7 +20,7 @@ function authorLabel(author: Author, authorName: string): string {
     case 'guest':
       return `${authorName} (a Guest)`;
     case 'janko':
-      return 'Janko';
+      return 'Pressure Cooker';
   }
 }
 
@@ -32,7 +32,7 @@ export function deliveryText(input: DeliveryTextInput): string {
   if (isOwnerInHome) return input.markdown;
 
   return [
-    `[Janko] ${authorLabel(author, input.authorName)} wrote in the thread "${thread.title}" (id ${thread.id}) in #${channel.name}:`,
+    `[Pressure Cooker] ${authorLabel(author, input.authorName)} wrote in the thread "${thread.title}" (id ${thread.id}) in #${channel.name}:`,
     '',
     input.markdown,
     '',

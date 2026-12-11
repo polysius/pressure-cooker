@@ -13,9 +13,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { scrubLocalPaths } from './scrub-local-paths.mjs';
 
-const claudeCommand = process.env.JANKO_CLAUDE_COMMAND ?? 'claude';
+const claudeCommand = process.env.PRESSURE_COOKER_CLAUDE_COMMAND ?? 'claude';
 const fixturesDir = path.resolve('test/fixtures/claude');
-const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-record-'));
+const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-record-'));
 fs.mkdirSync(fixturesDir, { recursive: true });
 
 function cleanEnv(extra = {}) {
@@ -168,7 +168,7 @@ await resumed.waitFor(isResult);
 await resumed.finish();
 
 // No sign-in: an empty config folder stands in for an expired login.
-const emptyConfig = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-signed-out-'));
+const emptyConfig = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-signed-out-'));
 const signedOut = startSession({ name: 'signed-out', model: 'haiku', env: cleanEnv({ CLAUDE_CONFIG_DIR: emptyConfig }) });
 signedOut.say('hi');
 await signedOut.waitFor(isResult, 30_000);

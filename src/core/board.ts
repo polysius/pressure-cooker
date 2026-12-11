@@ -760,7 +760,7 @@ export class Board {
       .run(columns.taskState, columns.claimedBy, columns.blockedReason, columns.failedReason, threadId);
   }
 
-  /** Posts Janko's note in the Task thread, then announces the changed thread so a client sees state and note together. */
+  /** Posts Pressure Cooker's note in the Task thread, then announces the changed thread so a client sees state and note together. */
   private recordTaskChange(threadId: ThreadId, text: string): TaskThread {
     const note = this.insertMessage(this.requireTask(threadId), { kind: 'janko' }, { kind: 'note', text });
     this.db.prepare('update threads set last_activity_at = ? where id = ?').run(note.createdAt, threadId);
@@ -789,10 +789,10 @@ export class Board {
     return this.requireTask(thread.id);
   }
 
-  /** Only the Owner and Agents make Tasks. A Guest is outside Janko's control. */
+  /** Only the Owner and Agents make Tasks. A Guest is outside Pressure Cooker's control. */
   private requireMayCreateTasks(author: Author): void {
     if (author.kind === 'guest' || author.kind === 'janko') {
-      throw new BoardError('forbidden', `${author.kind === 'guest' ? 'A Guest' : 'Janko'} cannot create Tasks.`);
+      throw new BoardError('forbidden', `${author.kind === 'guest' ? 'A Guest' : 'Pressure Cooker'} cannot create Tasks.`);
     }
   }
 
@@ -850,7 +850,7 @@ export class Board {
       case 'owner':
         return 'The Owner';
       case 'janko':
-        return 'Janko';
+        return 'Pressure Cooker';
       case 'agent':
         return this.agentName(author.agentId);
       case 'guest':
@@ -948,7 +948,7 @@ export class Board {
       const agent = this.requireAgent(id);
       const ended = agent.status === 'ended' ? agent : this.storeAgentColumn(id, 'status', 'ended');
       const claims = this.db.prepare('select id from threads where claimed_by = ? order by rowid').all(id);
-      // Janko releases only once the Agent is Ended, which the transition table checks.
+      // Pressure Cooker releases only once the Agent is Ended, which the transition table checks.
       for (const claim of claims) this.applyCommand(claim.id as ThreadId, { action: 'release' }, { kind: 'janko' });
       this.clearAssignmentsOf(agent);
       return ended;
