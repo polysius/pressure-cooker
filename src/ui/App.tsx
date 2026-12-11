@@ -16,16 +16,12 @@ import { usePaneLayout, useWindowWidth } from './board/usePaneLayout';
 import { ChannelForm } from './components/ChannelForm';
 import { ChannelPane } from './components/ChannelPane';
 import { ResizeHandle } from './components/ResizeHandle';
-import { NewAgentForm, type AgentPrefill } from './components/NewAgentForm';
-import { NewTaskForm } from './components/NewTaskForm';
 import { SettingsForm } from './components/SettingsForm';
 import { Sidebar } from './components/Sidebar';
 import { ThreadPane } from './components/ThreadPane';
 
 type Dialog =
   | { kind: 'channel'; editing: ChannelId | null }
-  | { kind: 'agent'; channelId: ChannelId | null; prefill?: AgentPrefill }
-  | { kind: 'task' }
   | { kind: 'settings' };
 
 export function App() {
@@ -66,7 +62,6 @@ function Layout() {
         collapsed={panes.sidebarCollapsed}
         onToggleCollapsed={() => setPanes({ sidebarCollapsed: !panes.sidebarCollapsed })}
         onNewChannel={() => setDialog({ kind: 'channel', editing: null })}
-        onNewAgent={() => setDialog({ kind: 'agent', channelId: state.selectedChannelId })}
         onSettings={() => setDialog({ kind: 'settings' })}
       />
       {!panes.sidebarCollapsed && (
@@ -89,8 +84,6 @@ function Layout() {
             key={channel.id}
             channel={channel}
             onEdit={() => setDialog({ kind: 'channel', editing: channel.id })}
-            onNewAgent={() => setDialog({ kind: 'agent', channelId: channel.id })}
-            onNewTask={() => setDialog({ kind: 'task' })}
           />
         ) : (
           <div className="empty">
@@ -116,7 +109,6 @@ function Layout() {
               key={state.openThreadId}
               threadId={state.openThreadId}
               onCollapse={() => setPanes({ threadCollapsed: true })}
-              onStartAgent={(prefill) => setDialog({ kind: 'agent', channelId: prefill.channelId, prefill })}
             />
           </>
         )}
@@ -132,9 +124,7 @@ function Layout() {
       {dialog?.kind === 'channel' && (
         <ChannelForm channel={dialog.editing ? (state.channels[dialog.editing] ?? null) : null} onClose={close} />
       )}
-      {dialog?.kind === 'agent' && <NewAgentForm initialChannelId={dialog.channelId} prefill={dialog.prefill} onClose={close} />}
       {dialog?.kind === 'settings' && <SettingsForm onClose={close} />}
-      {dialog?.kind === 'task' && channel && <NewTaskForm channel={channel} onClose={close} />}
     </div>
   );
 }

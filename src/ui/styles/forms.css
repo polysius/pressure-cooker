@@ -10,7 +10,53 @@
 .composer-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.composer-bar .hint {
+  flex: 1 1 12em;
+}
+
+.composer-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.composer-field {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Opens above the field, because the composer sits at the bottom of its pane. */
+.mention-list {
+  position: absolute;
+  bottom: calc(100% + var(--space-1));
+  left: 0;
+  min-width: 200px;
+  max-width: 100%;
+  max-height: 200px;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: var(--space-1);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  z-index: 10;
+}
+
+.mention-list li {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.mention-list li[aria-selected='true'] {
+  background: var(--surface);
+  font-weight: 600;
 }
 
 .dialog {

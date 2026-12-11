@@ -1,10 +1,10 @@
 // The UI store's reducer, which is plain data in and out.
 import { describe, expect, it } from 'vitest';
-import { defaultSettings, type AgentId, type LoggedEvent, type Seq, type Settings } from '../../src/core/model';
+import { defaultSettings, type Agent, type AgentId, type Thread, type LoggedEvent, type Seq, type Settings } from '../../src/core/model';
 import type { Snapshot } from '../../src/ui/board/api';
-import { initialState, reducer, type BoardState } from '../../src/ui/board/state';
+import { activeThreads, initialState, reducer, type BoardState } from '../../src/ui/board/state';
 
-const settings: Settings = defaultSettings;
+const settings: Settings = { ...defaultSettings, rootFolder: 'C:\\Pressure Cooker' };
 const ada = 'ag_ada' as AgentId;
 
 function snapshot(heldDeliveries: Record<string, number>): Snapshot {
@@ -34,5 +34,34 @@ describe('the loop-guard warning', () => {
     let state = reducer(initialState, { type: 'snapshot', snapshot: snapshot({ [ada]: 3 }) });
     state = reducer(state, { type: 'snapshot', snapshot: snapshot({}) });
     expect(state.heldDeliveries).toEqual({});
+  });
+});
+
+describe('activeThreads', () => {
+  const agentThread = (id: string, agentId: string, lastActivityAt: string) =>
+    ({ id, kind: 'agent', agentId, lastActivityAt }) as unknown as Thread;
+  const agent = (id: string, status: Agent['status']) => ({ id, status }) as unknown as Agent;
+
+  it('lists the Threads whose current Agent is Working, newest activity first', () => {
+    const state: BoardState = {
+      ...initialState,
+      threads: {
+        a: agentThread('a', 'ag1', '2026-01-01T10:00:00Z'),
+        b: agentThread('b', 'ag2', '2026-01-01T12:00:00Z'),
+        c: agentThread('c', 'ag3', '2026-01-01T11:00:00Z'),
+        n: { id: 'n', kind: 'note', lastActivityAt: '2026-01-01T13:00:00Z' } as unknown as Thread,
+      },
+      agents: { ag1: agent('ag1', 'working'), ag2: agent('ag2', 'working'), ag3: agent('ag3', 'idle') },
+    };
+    expect(activeThreads(state).map((thread) => thread.id)).toEqual(['b', 'a']);
+  });
+
+  it('follows a Fresh session: the Thread leaves the list when its new Agent is not Working', () => {
+    const state: BoardState = {
+      ...initialState,
+      threads: { a: agentThread('a', 'ag2', '2026-01-01T10:00:00Z') },
+      agents: { ag1: agent('ag1', 'working'), ag2: agent('ag2', 'idle') },
+    };
+    expect(activeThreads(state)).toEqual([]);
   });
 });
