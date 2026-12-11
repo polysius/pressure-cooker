@@ -8,11 +8,9 @@ import { sortedChannels } from '../board/state';
 import type { AgentPrefill } from './NewAgentForm';
 import { DEFAULT_EFFORT, EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
 import { agentStatusText } from '../board/agentStatus';
+import { modelChoiceFromModel, modelFromChoice, sameModelChoice, type ModelChoice } from '../board/modelChoice';
+import { ModelSelect } from './ModelSelect';
 import { StatusDot } from './StatusDot';
-
-const MODEL_CHOICES = ['opus', 'sonnet', 'haiku'];
-const DEFAULT_MODEL = '';
-const OTHER_MODEL = '__other__';
 
 interface AgentControlsProps {
   agent: Agent;
@@ -99,41 +97,24 @@ interface ModelPickerProps {
 }
 
 function ModelPicker({ agent, busy, run }: ModelPickerProps) {
-  const known = agent.model === null || MODEL_CHOICES.includes(agent.model);
-  const [choice, setChoice] = useState(agent.model === null ? DEFAULT_MODEL : known ? agent.model : OTHER_MODEL);
-  const [typed, setTyped] = useState(known ? '' : (agent.model ?? ''));
+  const [model, setModel] = useState<ModelChoice>(modelChoiceFromModel(agent.model));
   const [effort, setEffort] = useState<EffortChoice>(agent.effort ?? DEFAULT_EFFORT);
 
-  const chosenModel = choice === OTHER_MODEL ? typed.trim() : choice;
-  const unchanged = chosenModel === (agent.model ?? DEFAULT_MODEL) && effort === (agent.effort ?? DEFAULT_EFFORT);
-  const canSave = !busy && !unchanged && (choice !== OTHER_MODEL || chosenModel !== '');
+  const unchanged = sameModelChoice(model, modelChoiceFromModel(agent.model)) && effort === (agent.effort ?? DEFAULT_EFFORT);
+  const canSave = !busy && !unchanged && (model.kind !== 'other' || model.text.trim() !== '');
 
   return (
     <form
       className="model-picker"
       onSubmit={(event) => {
         event.preventDefault();
-        void run(() =>
-          api.setAgentChoice(agent.id, {
-            model: chosenModel === DEFAULT_MODEL ? null : chosenModel,
-            effort: effortFromChoice(effort),
-          }),
-        );
+        void run(() => api.setAgentChoice(agent.id, { model: modelFromChoice(model), effort: effortFromChoice(effort) }));
       }}
     >
       <label>
         Model
-        <select value={choice} onChange={(event) => setChoice(event.target.value)}>
-          <option value={DEFAULT_MODEL}>Claude Code default</option>
-          {MODEL_CHOICES.map((name) => (
-            <option key={name} value={name}>{name}</option>
-          ))}
-          <option value={OTHER_MODEL}>other</option>
-        </select>
+        <ModelSelect value={model} onChange={setModel} />
       </label>
-      {choice === OTHER_MODEL && (
-        <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="model name" aria-label="Model name" />
-      )}
       <label>
         Effort
         <EffortSelect value={effort} onChange={setEffort} />

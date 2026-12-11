@@ -5,14 +5,17 @@ import { useBoard } from '../board/BoardProvider';
 import { composeBrief } from '../board/briefs';
 import { channelLabel } from '../board/names';
 import { sortedChannels, type BoardState } from '../board/state';
+import { modelChoiceFromModel, modelFromChoice, sameModelChoice, type ModelChoice } from '../board/modelChoice';
 import { Dialog } from './Dialog';
+import { FolderField } from './FolderField';
+import { ModelSelect } from './ModelSelect';
 import { DEFAULT_EFFORT, EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
 
 interface FormValues {
   name: string;
   projectFolder: string;
   brief: string;
-  model: string;
+  model: ModelChoice;
   effort: EffortChoice;
 }
 
@@ -32,7 +35,7 @@ function defaultsFor(state: BoardState, channel: Channel | undefined, prefill: A
     name: `${base}-${number}`,
     projectFolder: prefill?.projectFolder ?? channel?.projectFolder ?? '',
     brief: composeBrief(starter, prefill?.brief ?? ''),
-    model: starter?.model ?? settings.defaultModel,
+    model: modelChoiceFromModel(starter?.model ?? settings.defaultModel),
     effort: starter?.effort ?? settings.defaultEffort,
   };
 }
@@ -67,7 +70,7 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
   const [error, setError] = useState<string | null>(null);
 
   const channel = channelId ? state.channels[channelId] : undefined;
-  const set = (field: keyof FormValues, value: string) => setValues((current) => ({ ...current, [field]: value }));
+  const set = (field: 'name' | 'projectFolder' | 'brief', value: string) => setValues((current) => ({ ...current, [field]: value }));
 
   // Switching Channel updates every field the Owner has not changed, and keeps the ones they have.
   const changeChannel = (id: ChannelId) => {
@@ -76,10 +79,11 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
     setChannelId(id);
     setValues((current) => {
       const next = { ...current };
-      const follow = <K extends keyof FormValues>(field: K) => {
+      const follow = <K extends Exclude<keyof FormValues, 'model'>>(field: K) => {
         if (current[field] === before[field]) next[field] = after[field];
       };
-      for (const field of Object.keys(after) as (keyof FormValues)[]) follow(field);
+      for (const field of ['name', 'projectFolder', 'brief', 'effort'] as const) follow(field);
+      if (sameModelChoice(current.model, before.model)) next.model = after.model;
       return next;
     });
   };
@@ -97,8 +101,8 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
         channelId,
         projectFolder: values.projectFolder.trim() || undefined,
         brief: values.brief.trim(),
-        // An empty field is the Owner's choice of Claude Code's default, so it goes as null, not as left out.
-        model: values.model.trim() || null,
+        // Claude Code's default goes as null, not as left out, so the server does not pick another.
+        model: modelFromChoice(values.model),
         effort: effortFromChoice(values.effort),
         startedOnTask: prefill?.startedOnTask,
         handedOffFrom: prefill?.handedOffFrom,
@@ -137,17 +141,11 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
             ))}
           </select>
         </label>
-        <label>
-          Project folder
-          <input
-            value={values.projectFolder}
-            onChange={(event) => set('projectFolder', event.target.value)}
-            placeholder="C:\Users\you\Desktop\my-project"
-          />
+        <FolderField label="Project folder" value={values.projectFolder} onChange={(folder) => set('projectFolder', folder)} placeholder="C:\Users\you\Desktop\my-project">
           {needsFolder && channel && (
             <span className="hint">{channelLabel(channel.name)} has no Project folder. Enter the folder this Agent works in.</span>
           )}
-        </label>
+        </FolderField>
         <label>
           Brief
           <textarea value={values.brief} onChange={(event) => set('brief', event.target.value)} rows={6} required />
@@ -158,7 +156,7 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
         <div className="form-row">
           <label>
             Model
-            <input value={values.model} onChange={(event) => set('model', event.target.value)} placeholder="Claude Code default" />
+            <ModelSelect value={values.model} onChange={(model) => setValues((current) => ({ ...current, model }))} />
           </label>
           <label>
             Effort
