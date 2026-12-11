@@ -77,15 +77,21 @@ export function firstLineOf(text: string): string {
 // A drive path or a UNC share. A drive-relative `\\foo` is not one, though `path.isAbsolute` accepts it on Windows.
 export function isFullPath(value: string): boolean {
   // A share's server name can't start with . or ?, which would make it a device path such as \\.\pipe or \\?\.
-  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/.?][^\\/]*[\\/][^\\/]+/.test(value);
+  const rooted = /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/.?][^\\/]*[\\/][^\\/]+/.test(value);
+  // Windows drops a trailing dot or space from a folder name, so a process can't be started in such a folder.
+  const badName = value.split(/[\\/]/).some((name) => name !== '.' && name !== '..' && /[. ]$/.test(name));
+  return rooted && !badName;
 }
 
-export const ROOT_NOT_FULL_PATH = 'The root folder must be a full path on a drive, such as C:\\Pressure Cooker, or a network share.';
+export const ROOT_NOT_FULL_PATH =
+  'The root folder must be a full path on a drive, such as C:\\Pressure Cooker, or a network share, and no folder name in it may end with a dot or a space.';
 
 /** A path as a key for comparing: resolved, without a trailing separator, and without regard to case. */
 function pathKey(folder: string): string {
-  // `fs.mkdirSync` reports the folder it made with the `\\?\` prefix on Windows.
-  return path.resolve(folder.replace(/^\\\\\?\\(?=[A-Za-z]:)/, '')).replace(/[\\/]+$/, '').toLowerCase();
+  // `fs.mkdirSync` reports the folder it made with the `\\?\` prefix on Windows: `\\?\C:\…` on a drive and
+  // `\\?\UNC\server\share\…` on a network share.
+  const plain = folder.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\(?=[A-Za-z]:)/, '');
+  return path.resolve(plain).replace(/[\\/]+$/, '').toLowerCase();
 }
 
 function isInside(folder: string, parent: string): boolean {

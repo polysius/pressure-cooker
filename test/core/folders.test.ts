@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FolderStore,
   folderNameFrom,
+  isFullPath,
   mentionedFolder,
   planRootMove,
   relocate,
@@ -12,6 +13,16 @@ import {
   uniqueFolderName,
 } from '../../src/core/folders';
 import { newBoard, owner, testRootFolder } from './helpers';
+
+describe('isFullPath', () => {
+  it('takes a drive path or a network share', () => {
+    for (const root of ['C:\\Pressure Cooker', 'D:/work', '\\\\server\\share', '\\\\server\\share\\pc']) expect(isFullPath(root)).toBe(true);
+  });
+
+  it('refuses a folder name ending with a dot or a space, which no process can work in', () => {
+    for (const root of ['C:\\Root.', 'C:\\pre.\\new', 'C:\\Root ', 'C:\\a \\b', '\\\\server\\share.\\x']) expect(isFullPath(root)).toBe(false);
+  });
+});
 
 describe('folderNameFrom', () => {
   it.each([
@@ -506,6 +517,31 @@ describe('FolderStore.moveRoot', () => {
       expect(calls).toEqual(['b:new->old', 'a:new->old']);
       expect(fs.readdirSync(move.to)).toEqual(['b']);
       expect(fs.readdirSync(move.from)).toEqual(['a']);
+    });
+
+    it('never removes an empty folder above the first one the move made', () => {
+      // An empty folder the Owner had, with the new root made under it. If the first made folder is reported in a form
+      // the cleanup does not recognise, it must stop at once rather than climb into the Owner's folders.
+      const owners = path.join(base, 'owners-empty');
+      const to = path.join(owners, 'new', 'root');
+      fs.mkdirSync(to, { recursive: true });
+      const store = new FolderStore(() => path.join(base, 'old'));
+      store.putBack({ move: { from: path.join(base, 'old'), to, folders: [] }, firstCreated: path.join(base, 'unrelated') });
+      expect(fs.existsSync(owners)).toBe(true);
+      expect(fs.existsSync(to)).toBe(true);
+    });
+
+    it('climbs only up to the first folder the move made, even when it is reported with the \\\\?\\ prefix', () => {
+      const owners = path.join(base, 'owners-empty-2');
+      fs.mkdirSync(owners);
+      const firstCreated = path.join(owners, 'new');
+      const to = path.join(firstCreated, 'root');
+      fs.mkdirSync(to, { recursive: true });
+      const store = new FolderStore(() => path.join(base, 'old'));
+      const reported = process.platform === 'win32' ? `\\\\?\\${firstCreated}` : firstCreated;
+      store.putBack({ move: { from: path.join(base, 'old'), to, folders: [] }, firstCreated: reported });
+      expect(fs.existsSync(firstCreated)).toBe(false);
+      expect(fs.existsSync(owners)).toBe(true);
     });
   });
 });
