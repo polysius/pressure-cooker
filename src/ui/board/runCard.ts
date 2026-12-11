@@ -1,4 +1,4 @@
-import type { Agent, MessageBody, RunCardState } from '../../core/model';
+import type { Agent, MessageBody, MessageId, RunCardState } from '../../core/model';
 
 export type RunCardBody = Extract<MessageBody, { kind: 'run-card' }>;
 
@@ -10,6 +10,7 @@ const stateLabels: Record<Exclude<RunCardState, 'waiting'>, string> = {
   ran: 'Ran',
   dismissed: 'Dismissed',
   replaced: 'Replaced by a newer card',
+  expired: 'Ended with its session',
 };
 
 /** The label of a card that can no longer be run. A waiting card has none. */
@@ -28,6 +29,11 @@ export function runDisabledTitle(freshSession: boolean, agent: Pick<Agent, 'stat
 /** The brief should be saved on blur only when the Owner changed it. */
 export function briefChanged(saved: string, draft: string): boolean {
   return saved !== draft;
+}
+
+/** The card the Owner can still run in a Thread's Messages, the newest one, or null. A reply sends its id so `yes` runs only that card. */
+export function waitingRunCardId(messages: readonly { id: MessageId; body: MessageBody }[]): MessageId | null {
+  return messages.findLast((message) => message.body.kind === 'run-card' && message.body.state === 'waiting')?.id ?? null;
 }
 
 /** Whether a Thread's Messages hold a card the Owner can still run. */

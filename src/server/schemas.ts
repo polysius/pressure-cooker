@@ -23,7 +23,7 @@ export const createThreadBody = z
   })
   .strict();
 
-export const postMessageBody = z.object({ markdown: notBlank }).strict();
+export const postMessageBody = z.object({ markdown: notBlank, runCardId: z.string().optional() }).strict();
 
 export const labelsPatchBody = z.record(nonEmpty, z.string().nullable());
 

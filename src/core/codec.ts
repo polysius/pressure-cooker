@@ -32,7 +32,7 @@ export const messageBodySchema = z.discriminatedUnion('kind', [
     command: z.string(),
     brief: z.string(),
     freshSession: z.boolean(),
-    state: z.enum(['waiting', 'ran', 'dismissed', 'replaced']),
+    state: z.enum(['waiting', 'ran', 'dismissed', 'replaced', 'expired']),
     ranMessageId: messageIdSchema.nullable(),
   }),
 ]);

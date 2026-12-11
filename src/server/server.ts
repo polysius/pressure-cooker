@@ -230,13 +230,17 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       return ok({ thread, messages: board.listMessages(thread.id) });
     }),
     route('POST', '/api/threads/:id/messages', async (ctx) => {
-      const { markdown } = await ctx.body(postMessageBody);
+      const { markdown, runCardId } = await ctx.body(postMessageBody);
       const threadId = asThreadId(ctx.params.id ?? '');
       const thread = board.getThread(threadId);
       if (!thread) throw new BoardError('not-found', `No thread ${threadId}`);
       // The Owner's whole reply `yes` or `run` runs the waiting card with the values it holds. The reply itself is not posted.
       const waitingCard = ctx.caller.kind === 'owner' && isRunReply(markdown) ? board.waitingRunCard(threadId) : null;
-      if (waitingCard) return ok(runCards.runCard(waitingCard.id, {}), 201);
+      if (waitingCard) {
+        // `yes` runs only the card the Owner saw. A newer card may have replaced it since.
+        if (runCardId !== waitingCard.id) throw new BoardError('conflict', 'The Run card changed. Read the new card, then reply yes or click Run.');
+        return ok(runCards.runCard(waitingCard.id, {}), 201);
+      }
       if (!startsAgentOnReply(ctx.caller, thread, markdown)) {
         return ok(board.postMessage({ threadId, author: ctx.caller, body: { kind: 'text', markdown } }), 201);
       }

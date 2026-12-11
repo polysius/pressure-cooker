@@ -107,6 +107,19 @@ describe('POST /api/threads/:id/run-cards', () => {
     expect((await call('POST', route, { command: '/x', brief: '  ' }, thread.agentId)).status).toBe(400);
   });
 
+  it.each(['/a\u200Bb', '/\u200Bab', '/a\u202Eb', '/a\u200Eb', '//a', '/a b', '/pstack:poteto-mode extra', '/a/b', '/-a', '/'])(
+    'answers 400 for the command %j',
+    async (command) => {
+      const thread = await agentThread();
+      expect((await call('POST', `/api/threads/${thread.id}/run-cards`, { command, brief: 'go' }, thread.agentId)).status).toBe(400);
+    },
+  );
+
+  it.each(['/pstack:poteto-mode', '/grill-with-docs', '/a_b.c'])('accepts the command %j', async (command) => {
+    const thread = await agentThread();
+    expect((await call('POST', `/api/threads/${thread.id}/run-cards`, { command, brief: 'go' }, thread.agentId)).status).toBe(201);
+  });
+
   it('replaces the card that is still waiting', async () => {
     const thread = await agentThread();
     const first = await waitingCard(thread);
@@ -165,7 +178,7 @@ describe('running a card', () => {
     const wait = { error: 'Wait until @janko is Idle, then run the card.' };
 
     expect(await call('POST', `/api/messages/${card.id}/run-card/run`)).toMatchObject({ status: 409, json: wait });
-    expect(await call('POST', `/api/threads/${thread.id}/messages`, { markdown: 'yes' })).toMatchObject({ status: 409, json: wait });
+    expect(await call('POST', `/api/threads/${thread.id}/messages`, { markdown: 'yes', runCardId: card.id })).toMatchObject({ status: 409, json: wait });
     expect(cardState(card.id)).toBe('waiting');
     expect(texts(thread.id)).toEqual(['owner: @janko grill me']);
 
@@ -236,7 +249,7 @@ describe('the reply yes', () => {
     const card = await waitingCard(thread);
     await call('PATCH', `/api/messages/${card.id}/run-card`, { brief: 'Saved edit' });
 
-    const { status, json } = await call('POST', `/api/threads/${thread.id}/messages`, { markdown: reply });
+    const { status, json } = await call('POST', `/api/threads/${thread.id}/messages`, { markdown: reply, runCardId: card.id });
 
     expect(status).toBe(201);
     expect(json.body).toEqual({ kind: 'text', markdown: '/pstack:poteto-mode Saved edit' });
@@ -268,6 +281,37 @@ describe('the reply yes', () => {
     const fromGuest = await call('POST', `/api/threads/${thread.id}/messages`, { markdown: 'yes' }, guest.id);
     expect(fromGuest.json.body).toEqual({ kind: 'text', markdown: 'yes' });
     expect(cardState(card.id)).toBe('waiting');
+  });
+
+  it('runs only the card the Owner saw: card A waits, card B replaces it', async () => {
+    const thread = await agentThread();
+    const a = await waitingCard(thread, { brief: 'A' });
+    const b = await waitingCard(thread, { brief: 'B' });
+    const changed = { error: 'The Run card changed. Read the new card, then reply yes or click Run.' };
+    const before = texts(thread.id);
+
+    expect(await call('POST', `/api/threads/${thread.id}/messages`, { markdown: 'yes', runCardId: a.id })).toMatchObject({ status: 409, json: changed });
+    expect(await call('POST', `/api/threads/${thread.id}/messages`, { markdown: 'yes' })).toMatchObject({ status: 409, json: changed });
+    expect(texts(thread.id)).toEqual(before);
+    expect(cardState(b.id)).toBe('waiting');
+    expect(calls).toEqual([]);
+
+    const ran = await call('POST', `/api/threads/${thread.id}/messages`, { markdown: 'yes', runCardId: b.id });
+    expect(ran.status).toBe(201);
+    expect(ran.json.body).toEqual({ kind: 'text', markdown: '/pstack:poteto-mode B' });
+    expect(cardState(b.id)).toBe('ran');
+  });
+
+  it('is an ordinary reply after a Fresh session, which retires the waiting card', async () => {
+    const thread = await agentThread();
+    const card = await waitingCard(thread);
+    await call('POST', `/api/threads/${thread.id}/fresh-session`);
+    expect(cardState(card.id)).toBe('expired');
+
+    const reply = await call('POST', `/api/threads/${thread.id}/messages`, { markdown: 'yes', runCardId: card.id });
+    expect(reply.status).toBe(201);
+    expect(reply.json.body).toEqual({ kind: 'text', markdown: 'yes' });
+    expect(texts(thread.id).at(-1)).toBe('owner: yes');
   });
 
   it('does not run a card that was replaced or dismissed', async () => {
