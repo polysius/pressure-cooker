@@ -1042,8 +1042,7 @@ export class Board {
     });
   }
 
-  /** Stop gives up every Delivery the Agent has not been handed. Returns how many there were. */
-  /** Stop gives up these Deliveries for good. Only ones still pending change, so a Message claude already read stays sent. */
+  /** Stop gives up these Deliveries for good and returns how many changed. Only pending ones do, so a Message claude already read stays sent. */
   dropDeliveries(agentId: AgentId, messageIds: readonly MessageId[]): number {
     return this.write(() => {
       const drop = this.db.prepare("update deliveries set state = 'dropped' where agent_id = ? and message_id = ? and state = 'pending'");

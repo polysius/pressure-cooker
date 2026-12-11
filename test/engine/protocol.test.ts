@@ -177,6 +177,31 @@ describe('matching an echo to the Message it reads', () => {
     expect(echoMatches('  spaced  \n', '  spaced  \n')).toBe(true);
   });
 
+  test('a built-in command whose markup puts the name first matches', () => {
+    const echo = '<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>';
+    expect(echoMatches('/compact', echo)).toBe(true);
+    expect(echoMatches('/compact keep the plan', echo)).toBe(false);
+  });
+
+  test('arguments with escaped characters match what was written', () => {
+    const echo = (args: string) => `<command-message>fix</command-message>\n<command-name>/fix</command-name>\n<command-args>${args}</command-args>`;
+    expect(echoMatches('/fix a < b > c & "d" \'e\'', echo('a &lt; b &gt; c &amp; &quot;d&quot; &#39;e&#x27;'))).toBe(true);
+    expect(echoMatches('/fix &lt;', echo('&amp;lt;'))).toBe(true);
+    expect(echoMatches('/fix <', echo('&amp;lt;'))).toBe(false);
+  });
+
+  test('plain text matches across CRLF and LF line endings', () => {
+    expect(echoMatches('line one\r\nline two\r\n', 'line one\nline two')).toBe(true);
+    expect(echoMatches('line one\nline two', '  line one\r\nline two  ')).toBe(true);
+    expect(echoMatches('line one\r\nline two', 'line one\nline three')).toBe(false);
+  });
+
+  test('a path that starts with a slash but is plain text matches its plain echo', () => {
+    const text = '/c/Users/x.txt is broken';
+    expect(echoMatches(text, text)).toBe(true);
+    expect(echoMatches(text, '/c/Users/y.txt is broken')).toBe(false);
+  });
+
   test('a different Message or a different command does not match', () => {
     expect(echoMatches('first', 'second')).toBe(false);
     expect(echoMatches('/grilling a tiny tool that prints the date. Ask me nothing; just say READY.', recordedCommandEcho)).toBe(false);

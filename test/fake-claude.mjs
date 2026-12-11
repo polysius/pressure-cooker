@@ -15,6 +15,8 @@
 //   [solo]           messages written during this turn's tool step wait and become turns of their own, and the
 //                    next turn starts only after a short pause, as it would behind a slow model
 //   [drop]           messages written during this turn's tool step are never read, as if claude had lost them
+//   [odd-echo]       echo this message in a shape the runner does not know, as a claude update might
+//   [swallow]        read this message and do nothing with it: no echo, no turn
 //   [stderr <text>]  write <text> to stderr
 //   [stderr-lines N] write N lines to stderr, "line 1" to "line N"
 // The reply is "ok: <message>", plus " | also: <message>" for each message written mid-turn.
@@ -69,6 +71,7 @@ const emitBackgroundTasks = () =>
 /** What claude prints when it reads a message from stdin. */
 // Real claude echoes a slash command as markup, not as written (recorded with claude 2.1.341).
 function echoText(text) {
+  if (text.includes('[odd-echo]')) return `<unknown-shape>${text}</unknown-shape>`;
   const command = text.trim().match(/^(\/\S+)\s*([\s\S]*)$/);
   if (!command) return text;
   const [, name, args] = command;
@@ -215,6 +218,7 @@ input.on('line', (line) => {
   }
   if (message.type !== 'user') return;
   const text = typeof message.message.content === 'string' ? message.message.content : JSON.stringify(message.message.content);
+  if (text.includes('[swallow]')) return;
   accept(text);
 });
 input.on('close', async () => {
