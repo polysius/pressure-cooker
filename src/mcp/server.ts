@@ -3,12 +3,15 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import type { AgentId, ChannelId, GuestId, ThreadId } from '../core/model';
+import type { AgentId, ChannelId, ThreadId } from '../core/model';
 import { JankoApi, JankoApiError, type BoardView, type Channel, type Message, type Thread } from './api-client';
 import { cursorLine, formatChannels, formatLabels, formatNewMessages, formatThread, formatThreads } from './format';
 
-/** Who is using these tools. Only Agents get set_labels, and nobody sees their own Messages as new. */
-export type Identity = { kind: 'agent'; id: AgentId } | { kind: 'guest'; id: GuestId };
+/**
+ * Who is using these tools. Only Agents get set_labels and Labels on post. A Guest has no id here, because it
+ * registers on its first call: `JankoApi.callerId()` is the id of either kind.
+ */
+export type Identity = { kind: 'agent'; id: AgentId } | { kind: 'guest' };
 
 const DEFAULT_WAIT_SECONDS = 120;
 const MAX_WAIT_SECONDS = 600;
@@ -41,11 +44,11 @@ function matchesLabel(thread: Thread, filter: string): boolean {
   return rest.length === 0 ? value !== undefined : value === rest.join('=');
 }
 
-function isNewTextFromOthers(message: Message, who: Identity, threadId: ThreadId | undefined): boolean {
+function isNewTextFromOthers(message: Message, selfId: string, threadId: ThreadId | undefined): boolean {
   if (message.body.kind !== 'text') return false;
   if (threadId !== undefined && message.threadId !== threadId) return false;
   const { author } = message;
-  const isSelf = (author.kind === 'agent' && author.agentId === who.id) || (author.kind === 'guest' && author.guestId === who.id);
+  const isSelf = (author.kind === 'agent' && author.agentId === selfId) || (author.kind === 'guest' && author.guestId === selfId);
   return !isSelf;
 }
 
@@ -113,13 +116,14 @@ export function createJankoMcpServer(api: JankoApi, who: Identity): McpServer {
         const timeoutMs = Math.min(timeout_seconds ?? DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS) * 1000;
         const deadline = Date.now() + timeoutMs;
         let cursor = after ?? (await api.board()).seq;
+        const selfId = await api.callerId();
 
         for (;;) {
           const waitMs = Math.max(0, Math.min(deadline - Date.now(), MAX_POLL_MS));
           const result = await api.events({ since: cursor, waitMs, threadId: thread_id as ThreadId | undefined, signal: extra.signal });
           cursor = result.seq;
           const fresh = result.events.flatMap(({ event }) => (event.type === 'message' && 'message' in event ? [event.message] : []));
-          const wanted = fresh.filter((m) => isNewTextFromOthers(m, who, thread_id as ThreadId | undefined));
+          const wanted = fresh.filter((m) => isNewTextFromOthers(m, selfId, thread_id as ThreadId | undefined));
           if (wanted.length > 0) {
             const board = await api.board();
             return formatNewMessages(wanted, board.threads, board, cursor);

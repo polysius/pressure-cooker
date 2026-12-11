@@ -67,12 +67,20 @@ export class JankoApiError extends Error {}
 
 const errorBodySchema = z.object({ error: z.string() });
 
+/** Who is writing: an id, or a way to get one on the first call, which a Guest needs when Janko was not running at its start. */
+export type Caller = string | (() => Promise<string>);
+
 export class JankoApi {
-  /** `asId` is the Agent's or Guest's id, sent as X-Janko-As so the Board knows who is writing. */
+  /** `caller` is the Agent's or Guest's id, sent as X-Janko-As so the Board knows who is writing. */
   constructor(
     private readonly baseUrl: string,
-    private readonly asId: string,
+    private readonly caller: Caller,
   ) {}
+
+  /** The id of whoever is using these tools. A Guest registers here, on its first call. */
+  callerId(): Promise<string> {
+    return typeof this.caller === 'string' ? Promise.resolve(this.caller) : this.caller();
+  }
 
   /** Registers a Guest by name. Registering the same name again returns the same Guest. */
   static async registerGuest(baseUrl: string, name: string) {
@@ -120,11 +128,12 @@ export class JankoApi {
     body?: unknown,
     signal?: AbortSignal,
   ): Promise<T> {
+    const callerId = await this.callerId();
     let response: Response;
     try {
       response = await fetch(this.baseUrl + route, {
         method,
-        headers: { 'x-janko-as': this.asId, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: { 'x-janko-as': callerId, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         body: body === undefined ? undefined : JSON.stringify(body),
         ...(signal ? { signal } : {}),
       });
