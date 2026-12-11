@@ -444,6 +444,45 @@ describe('settings', () => {
   });
 });
 
+describe('applyRootMove', () => {
+  const folderOf = (board: Board, threadId: ThreadId) => {
+    const thread = board.getThread(threadId);
+    return thread?.kind === 'agent' ? thread.folder : null;
+  };
+
+  it('sets the root and moves the Thread folders inside the old root, leaving the others', () => {
+    const { board, channel } = newBoardWithChannel();
+    const inside = newAgent(board, channel.id, 'ada');
+    const outside = newAgent(board, channel.id, 'bo');
+    const sameName = newAgent(board, channel.id, 'cy');
+    // newAgent gives every Thread C:\code, so each is put in place by writing its folder.
+    const set = (agent: typeof inside, folder: string) => {
+      const db = (board as unknown as { db: DatabaseSync }).db;
+      db.prepare('update threads set folder = ? where id = ?').run(folder, agent.threadId);
+    };
+    set(inside, `${testRootFolder}\\build\\fix`);
+    set(outside, 'C:\\elsewhere\\fix');
+    set(sameName, `${testRootFolder.toUpperCase()}-more\\fix`);
+    const seen: LoggedEvent[] = [];
+    board.subscribe((event) => seen.push(event));
+
+    const settings = board.applyRootMove(testRootFolder, 'D:\\new root');
+
+    expect(settings.rootFolder).toBe('D:\\new root');
+    expect(board.getSettings().rootFolder).toBe('D:\\new root');
+    expect(folderOf(board, inside.threadId)).toBe('D:\\new root\\build\\fix');
+    expect(folderOf(board, outside.threadId)).toBe('C:\\elsewhere\\fix');
+    expect(folderOf(board, sameName.threadId)).toBe(`${testRootFolder.toUpperCase()}-more\\fix`);
+    expect(seen.map((logged) => logged.event.type)).toEqual(['settings', 'thread']);
+  });
+
+  it('refuses a root that is not a full path, and changes nothing', () => {
+    const { board } = newBoardWithChannel();
+    expect(() => board.applyRootMove(testRootFolder, 'relative')).toThrow(BoardError);
+    expect(board.getSettings().rootFolder).toBe(testRootFolder);
+  });
+});
+
 describe('model settings', () => {
   it('defaults to opus at xhigh for Agents and sonnet at medium for coding subagents', () => {
     const { board } = newBoardWithChannel();

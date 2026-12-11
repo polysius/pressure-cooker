@@ -95,6 +95,8 @@ export const api = {
   pickFolder: async (input: FolderPickerInput) =>
     (await request<{ path: string | null }>('POST', '/api/dialogs/folder', input)).path,
   updateSettings: (patch: Partial<Settings>) => request<Settings>('PATCH', '/api/settings', patch),
+  /** Moves the Channel folders to the new root, and saves it as the root. */
+  moveRoot: (rootFolder: string) => request<Settings>('POST', '/api/settings/root', { rootFolder }),
 };
 
 export function describeError(error: unknown): string {

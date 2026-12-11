@@ -15,6 +15,7 @@ interface SettingsFormProps {
 export function SettingsForm({ onClose }: SettingsFormProps) {
   const { state, dispatch } = useBoard();
   const [values, setValues] = useState<Settings>(state.settings ?? { ...defaultSettings, rootFolder: '' });
+  const [moveFolders, setMoveFolders] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,8 +28,18 @@ export function SettingsForm({ onClose }: SettingsFormProps) {
     setError(null);
     try {
       // Only what the Owner changed is sent, so saving never stores the default root folder as a choice.
-      const saved = await api.updateSettings(changedSettings(state.settings, values));
-      dispatch({ type: 'adopt', event: { type: 'settings', settings: saved } });
+      const { rootFolder, ...others } = changedSettings(state.settings, values);
+      const moving = rootFolder !== undefined && moveFolders;
+      const patch = moving ? others : { ...others, ...(rootFolder === undefined ? {} : { rootFolder }) };
+      // The other fields are saved first, so a refused move does not lose them.
+      if (Object.keys(patch).length > 0) {
+        const saved = await api.updateSettings(patch);
+        dispatch({ type: 'adopt', event: { type: 'settings', settings: saved } });
+      }
+      if (moving) {
+        const moved = await api.moveRoot(rootFolder);
+        dispatch({ type: 'adopt', event: { type: 'settings', settings: moved } });
+      }
       onClose();
     } catch (failure) {
       setError(describeError(failure));
@@ -36,11 +47,31 @@ export function SettingsForm({ onClose }: SettingsFormProps) {
     }
   };
 
+  const rootChanged = state.settings !== null && values.rootFolder !== state.settings.rootFolder;
+
   return (
     <Dialog title="Settings" onClose={onClose}>
       <form className="form" onSubmit={(event) => void submit(event)}>
         <FolderField label="Root folder" value={values.rootFolder} onChange={(folder) => set('rootFolder', folder)} placeholder="C:\Users\you\Pressure Cooker">
-          <p className="hint">Existing Threads keep their folders. New Channels and Threads use the new root.</p>
+          {rootChanged ? (
+            <fieldset className="radio-group">
+              <label>
+                <input type="radio" name="move-folders" checked={moveFolders} onChange={() => setMoveFolders(true)} />
+                Move the existing Channel folders to the new root
+              </label>
+              <label>
+                <input type="radio" name="move-folders" checked={!moveFolders} onChange={() => setMoveFolders(false)} />
+                Leave them where they are
+              </label>
+              <p className="hint">
+                {moveFolders
+                  ? 'Agents must be Idle. Their sessions continue in the new place.'
+                  : 'Existing Threads keep their folders. New Channels and Threads use the new root.'}
+              </p>
+            </fieldset>
+          ) : (
+            <p className="hint">Existing Threads keep their folders unless you move them when you change the root.</p>
+          )}
         </FolderField>
         <p className="hint">
           A new Agent runs on the default model and effort unless the Channel composer says otherwise.

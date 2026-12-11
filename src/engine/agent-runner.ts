@@ -183,6 +183,8 @@ export class AgentRunner {
   /** Tool calls whose result has not arrived: tool use id to the Message that shows it. */
   private readonly toolMessages = new Map<string, MessageId>();
   private closed = false;
+  /** While paused no process starts, and Deliveries stay pending. */
+  private paused = false;
   /** Messages that were waiting when the Agent ended. Only a Message the Owner writes after End wakes it. */
   private unreadAtEnd = new Set<MessageId>();
 
@@ -200,7 +202,7 @@ export class AgentRunner {
    * Nothing waits for a turn, a background task or a model change. Only a process that is being killed is waited for.
    */
   deliverPending(): void {
-    if (this.closed) return;
+    if (this.closed || this.paused) return;
     const agent = this.board.getAgent(this.agentId);
     if (!agent) return;
     const pending = this.board.pendingDeliveries(agent.id);
@@ -222,6 +224,24 @@ export class AgentRunner {
   /** The Agent is Ended: whatever is waiting for it now does not wake it. */
   noteEnded(): void {
     this.unreadAtEnd = new Set(this.board.pendingDeliveries(this.agentId).map((p) => p.message.id));
+  }
+
+  /**
+   * Stops the process the way the idle timeout does, so the Agent's status does not change and the next Message
+   * resumes the same session, and keeps any process from starting until `resume`. Resolves once the process is gone.
+   * The caller makes sure the Agent is not Working.
+   */
+  async pause(): Promise<void> {
+    this.paused = true;
+    const phase = this.phase;
+    if (phase.kind === 'running') this.killProcess(phase, 'recycle');
+    if (phase.kind !== 'none') await phase.process.exited;
+  }
+
+  /** Starts delivering again, for an Agent whose Deliveries waited during the pause. */
+  resume(): void {
+    this.paused = false;
+    this.deliverPending();
   }
 
   /** Stop: see `decideStop`. A second Stop, or one on an Idle Agent, does nothing. */

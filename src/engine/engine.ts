@@ -30,6 +30,7 @@ export class AgentEngine {
   private readonly options: EngineOptions;
   private readonly timing: Timing;
   private readonly runners = new Map<AgentId, AgentRunner>();
+  private paused = false;
   private launch: LaunchConfig | null = null;
   private unsubscribe: (() => void) | null = null;
 
@@ -79,6 +80,25 @@ export class AgentEngine {
   }
 
   /**
+   * Stops every process so no Agent's folder is in use, and keeps any from starting until `resume`. Idle processes stop
+   * as the idle timeout stops them: no status changes, and the next Message resumes the same session.
+   * Resolves to false, and stops nothing, when an Agent is Working or the engine is paused already.
+   */
+  async pause(): Promise<boolean> {
+    if (this.paused || this.board.listAgents().some((agent) => agent.status === 'working')) return false;
+    this.paused = true;
+    await Promise.all([...this.runners.values()].map((runner) => runner.pause()));
+    return true;
+  }
+
+  /** Starts delivering again for every Agent with pending Deliveries. */
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    for (const agent of this.board.listAgents()) this.runnerFor(agent.id).resume();
+  }
+
+  /**
    * Kills every process and leaves Working Agents Idle. Call it before the Board closes.
    * Every process is killed at once, and waiting for them stops after `shutdownTimeoutMs`, so quitting cannot hang.
    */
@@ -99,6 +119,7 @@ export class AgentEngine {
     if (!runner) {
       if (!this.launch) throw new Error('The Agent engine has not been started');
       runner = new AgentRunner(this.board, agentId, this.launch, this.timing);
+      if (this.paused) void runner.pause();
       this.runners.set(agentId, runner);
     }
     return runner;

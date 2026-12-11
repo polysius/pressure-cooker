@@ -7,7 +7,7 @@ import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
 import { resolveAgentChoice } from '../core/agent-choice';
 import { type Board, BoardError, type BoardErrorCode } from '../core/board';
-import type { FolderStore } from '../core/folders';
+import { planRootMove, RootMoveError, type FolderStore, type RootMove } from '../core/folders';
 import { startsAgentOnNewThread, startsAgentOnReply } from '../core/start-rules';
 import type { AgentId, Author, Channel, ChannelId, GuestId, LoggedEvent, ThreadId } from '../core/model';
 import { type AgentControl, agentRoutes } from './agentRoutes';
@@ -17,6 +17,7 @@ import {
   eventsQuery,
   eventsWsQuery,
   labelsPatchBody,
+  moveRootBody,
   pickFolderBody,
   postMessageBody,
   registerGuestBody,
@@ -257,6 +258,12 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       return ok(settings);
     }),
 
+    route('POST', '/api/settings/root', async (ctx) => {
+      if (ctx.caller.kind !== 'owner') throw new BoardError('forbidden', 'Only the Owner can change Settings.');
+      const { rootFolder } = await ctx.body(moveRootBody);
+      return ok(await moveRoot(rootFolder));
+    }),
+
     route('POST', '/api/dialogs/folder', async (ctx) => {
       const { pickFolder } = options;
       if (!pickFolder) throw new HttpError(501, 'This server cannot open a folder picker.');
@@ -278,6 +285,52 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     ...taskRoutes(board).map((r) => route(r.method, r.path, r.handler)),
     ...(options.agents ? agentRoutes(board, options.agents).map((r) => route(r.method, r.path, r.handler)) : []),
   ];
+
+  let rootMoving = false;
+
+  /**
+   * Moves the Channel folders to a new root. The engine stops its processes first, so no Agent's folder is in use, and
+   * starts delivering again however the move ends. A failed move leaves the folders, Settings and Threads as they were.
+   */
+  async function moveRoot(newRoot: string): Promise<unknown> {
+    const anAgentIsWorking = () => board.listAgents().some((agent) => agent.status === 'working');
+    const waitMessage = 'An Agent is Working. Wait until every Agent is Idle.';
+    if (rootMoving) throw new BoardError('conflict', 'The root folder is already being moved.');
+    if (anAgentIsWorking()) throw new BoardError('conflict', waitMessage);
+    const plan = planRootMove(board.getSettings().rootFolder, newRoot, board.listChannels());
+    if ('refused' in plan) throw new BoardError('invalid', plan.refused);
+
+    rootMoving = true;
+    try {
+      if (options.agents && !(await options.agents.pause())) throw new BoardError('conflict', waitMessage);
+      try {
+        return applyMove(plan.move);
+      } finally {
+        options.agents?.resume();
+      }
+    } finally {
+      rootMoving = false;
+    }
+  }
+
+  function applyMove(move: RootMove) {
+    try {
+      folders.moveRoot(move);
+    } catch (error) {
+      if (error instanceof RootMoveError) throw new HttpError(500, error.message);
+      throw error;
+    }
+    try {
+      const settings = board.applyRootMove(move.from, move.to);
+      folders.repair(board);
+      return settings;
+    } catch (error) {
+      // The Board did not take the move, so the folders go back to where it still says they are.
+      const reverse = { from: move.to, to: move.from, folders: move.folders.map(({ from, to }) => ({ from: to, to: from })).reverse() };
+      folders.moveRoot(reverse);
+      throw error;
+    }
+  }
 
   /** An empty body is `undefined` when it is allowed to be empty, and a 400 otherwise. */
   async function readJson(req: http.IncomingMessage, allowEmpty = false): Promise<unknown> {
