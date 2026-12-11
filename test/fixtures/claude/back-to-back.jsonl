@@ -1,0 +1,11 @@
+{"dir":"in","message":{"type":"user","message":{"role":"user","content":"Reply with exactly: ONE"}}}
+{"dir":"in","message":{"type":"user","message":{"role":"user","content":"Reply with exactly: TWO"}}}
+{"dir":"out","message":{"type":"system","subtype":"init","session_id":"ea999bca-fed5-45c0-bd8c-0d3ea73f3cba","model":"claude-haiku-5-5","permissionMode":"bypassPermissions"}}
+{"dir":"out","message":{"type":"user","session_id":"ea999bca-fed5-45c0-bd8c-0d3ea73f3cba","parent_tool_use_id":null,"isReplay":true,"message":{"role":"user","content":"Reply with exactly: ONE"}}}
+{"dir":"out","message":{"type":"assistant","session_id":"ea999bca-fed5-45c0-bd8c-0d3ea73f3cba","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"ONE"}]}}}
+{"dir":"out","message":{"type":"result","subtype":"success","is_error":false,"result":"ONE","session_id":"ea999bca-fed5-45c0-bd8c-0d3ea73f3cba","num_turns":1}}
+{"dir":"out","message":{"type":"system","subtype":"init","session_id":"ea999bca-fed5-45c0-bd8c-0d3ea73f3cba","model":"claude-haiku-5-5","permissionMode":"bypassPermissions"}}
+{"dir":"out","message":{"type":"user","session_id":"ea999bca-fed5-45c0-bd8c-0d3ea73f3cba","parent_tool_use_id":null,"isReplay":true,"message":{"role":"user","content":"Reply with exactly: TWO"}}}
+{"dir":"out","message":{"type":"assistant","session_id":"ea999bca-fed5-45c0-bd8c-0d3ea73f3cba","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"TWO"}]}}}
+{"dir":"out","message":{"type":"result","subtype":"success","is_error":false,"result":"TWO","session_id":"ea999bca-fed5-45c0-bd8c-0d3ea73f3cba","num_turns":1}}
+{"dir":"exit","code":0}

@@ -32,8 +32,8 @@ export interface LaunchConfig {
 export interface Timing {
   /** Overrides `settings.idleTimeoutMinutes`. For tests. */
   idleTimeoutMs: number | null;
-  /** How long to wait for a new turn after a turn that had Messages written into it ends. */
-  settleMs: number;
+  /** How long to wait for a new turn after a turn ends with Deliveries claude has not read. Then they are written again. */
+  redeliverMs: number;
   /** How long an interrupt may take before the process is killed instead. */
   stopGraceMs: number;
 }
@@ -41,20 +41,19 @@ export interface Timing {
 type Timer = ReturnType<typeof setTimeout>;
 
 /**
- * What a live process is doing. The Agent is Idle only in `between`.
+ * What a live process is doing. The Agent is Idle only in `between`, which needs a turn that has ended
+ * and no written Delivery that claude has not yet read.
  * - between: no turn in flight. The idle timer runs.
- * - in-flight: a turn is running. `writesSinceStart` counts Messages written since it started.
- * - settling: a turn that had Messages written into it ended. One of them may have started its own turn.
+ * - in-flight: a turn is running, or a Delivery was just written and its turn has not started yet.
+ * - awaiting-turn: a turn ended but claude has not read everything written. The next Delivery may start a turn
+ *   of its own, so the Agent stays Working. If none starts in time, claude dropped them and they are written again.
  * - interrupting: Stop was pressed. We wait for the turn to end.
  */
 type Turn =
   | { kind: 'between'; idleTimer: Timer | null }
-  | { kind: 'in-flight'; writesSinceStart: number }
-  | { kind: 'settling'; timer: Timer }
+  | { kind: 'in-flight' }
+  | { kind: 'awaiting-turn'; timer: Timer }
   | { kind: 'interrupting'; timer: Timer };
-
-/** Why a process is being killed. A `recycle` starts a fresh one afterwards if Messages are waiting. */
-type StopReason = 'end' | 'shutdown' | 'recycle';
 
 interface Running {
   kind: 'running';
@@ -62,7 +61,15 @@ interface Running {
   /** The model the process was started with. */
   model: string | null;
   turn: Turn;
+  /**
+   * Deliveries written to the process that claude has not echoed yet, oldest first. They stay `pending` on the
+   * Board until claude echoes them, so a process that dies with some of them unread loses nothing.
+   */
+  unacknowledged: MessageId[];
 }
+
+/** Why a process is being killed. A `recycle` starts a fresh one afterwards if Messages are waiting. */
+type StopReason = 'end' | 'shutdown' | 'recycle';
 
 type Phase = { kind: 'none' } | Running | { kind: 'stopping'; process: ClaudeProcess; reason: StopReason };
 
@@ -72,7 +79,7 @@ function turnTimer(turn: Turn): Timer | null {
       return turn.idleTimer;
     case 'in-flight':
       return null;
-    case 'settling':
+    case 'awaiting-turn':
     case 'interrupting':
       return turn.timer;
   }
@@ -91,6 +98,8 @@ export class AgentRunner {
   /** Tool calls whose result has not arrived: tool use id to the Message that shows it. */
   private readonly toolMessages = new Map<string, MessageId>();
   private closed = false;
+  /** Messages that were waiting when the Agent ended. Only a Message the Owner writes after End wakes it. */
+  private unreadAtEnd = new Set<MessageId>();
 
   constructor(
     private readonly board: Board,
@@ -101,7 +110,7 @@ export class AgentRunner {
 
   // ---- what the engine asks for ----
 
-  /** Writes every pending Delivery to the process, starting or resuming it first if needed. */
+  /** Writes every pending Delivery claude has not been given yet, starting or resuming the process first if needed. */
   deliverPending(): void {
     if (this.closed) return;
     const agent = this.board.getAgent(this.agentId);
@@ -123,6 +132,11 @@ export class AgentRunner {
     this.write(phase, agent, pending);
   }
 
+  /** The Agent is Ended: whatever is waiting for it now does not wake it. */
+  noteEnded(): void {
+    this.unreadAtEnd = new Set(this.board.pendingDeliveries(this.agentId).map((p) => p.message.id));
+  }
+
   /** Stop: ends the current step and leaves the process alive. */
   stop(): void {
     const phase = this.phase;
@@ -132,10 +146,9 @@ export class AgentRunner {
         phase.process.interrupt();
         this.setTurn(phase, { kind: 'interrupting', timer: setTimeout(() => this.interruptTimedOut(phase), this.timing.stopGraceMs) });
         break;
-      case 'settling':
-        // The turn already ended, so there is nothing to interrupt.
-        this.enterBetween(phase);
-        break;
+      case 'awaiting-turn':
+        // The turn already ended, so there is nothing to interrupt. A Message claude has not read is written
+        // again when the wait ends, and that starts a turn like any other Message.
       case 'between':
       case 'interrupting':
         break;
@@ -147,6 +160,7 @@ export class AgentRunner {
     const phase = this.phase;
     if (phase.kind === 'running') this.stopProcess(phase, 'end');
     else if (phase.kind === 'stopping') phase.reason = 'end';
+    this.noteEnded();
     this.setStatus('ended');
     // Step 7: release the Agent's Claims here.
   }
@@ -173,10 +187,10 @@ export class AgentRunner {
 
   // ---- starting ----
 
-  /** An Ended Agent wakes only on a Message from the Owner. */
+  /** An Ended Agent wakes only on a Message the Owner wrote after End. */
   private shouldWake(agent: Agent, pending: readonly PendingDelivery[]): boolean {
     if (pending.length === 0) return false;
-    return agent.status !== 'ended' || pending.some((p) => p.message.author.kind === 'owner');
+    return agent.status !== 'ended' || pending.some((p) => p.message.author.kind === 'owner' && !this.unreadAtEnd.has(p.message.id));
   }
 
   private start(agent: Agent): Running | null {
@@ -206,7 +220,14 @@ export class AgentRunner {
       onOutput: (output) => this.onOutput(child, output),
       onExit: (info) => this.onExit(child, info),
     });
-    const running: Running = { kind: 'running', process: child, model: agent.model, turn: { kind: 'between', idleTimer: null } };
+    const running: Running = {
+      kind: 'running',
+      process: child,
+      model: agent.model,
+      turn: { kind: 'between', idleTimer: null },
+      unacknowledged: [],
+    };
+    this.unreadAtEnd.clear();
     this.phase = running;
     return running;
   }
@@ -231,12 +252,14 @@ export class AgentRunner {
 
   // ---- writing Deliveries ----
 
+  /** Writes the Deliveries claude has not been given yet. They are marked `sent` only when claude echoes them. */
   private write(phase: Running, agent: Agent, pending: readonly PendingDelivery[]): void {
     const channel = this.board.getChannel(agent.channelId);
-    const sent: MessageId[] = [];
+    const alreadyWritten = new Set(phase.unacknowledged);
+    let written = 0;
     for (const { message } of pending) {
       const thread = this.board.getThread(message.threadId);
-      if (!channel || !thread || message.body.kind !== 'text') continue;
+      if (alreadyWritten.has(message.id) || !channel || !thread || message.body.kind !== 'text') continue;
       phase.process.send(
         deliveryText({
           recipient: agent,
@@ -247,11 +270,10 @@ export class AgentRunner {
           markdown: message.body.markdown,
         }),
       );
-      sent.push(message.id);
+      phase.unacknowledged.push(message.id);
+      written += 1;
     }
-    if (sent.length === 0) return;
-    this.board.markDeliveriesSent(agent.id, sent);
-    this.noteWrites(phase, sent.length);
+    if (written > 0) this.noteWrite(phase);
   }
 
   private nameOf(author: Author): string {
@@ -260,20 +282,17 @@ export class AgentRunner {
     return '';
   }
 
-  private noteWrites(phase: Running, count: number): void {
-    const { turn } = phase;
-    switch (turn.kind) {
+  private noteWrite(phase: Running): void {
+    switch (phase.turn.kind) {
       case 'between':
-        this.setTurn(phase, { kind: 'in-flight', writesSinceStart: count });
+        this.setTurn(phase, { kind: 'in-flight' });
         this.setStatus('working');
         break;
+      case 'awaiting-turn':
+        // The new Message may start the turn we are waiting for, so give it the whole wait again.
+        this.setTurn(phase, this.awaitingTurn(phase));
+        break;
       case 'in-flight':
-        turn.writesSinceStart += count;
-        break;
-      case 'settling':
-        // The new Message may start its own turn, so keep waiting for one.
-        this.setTurn(phase, this.settling(phase));
-        break;
       case 'interrupting':
         break;
     }
@@ -300,10 +319,16 @@ export class AgentRunner {
         if (agent.sessionId !== output.sessionId) this.board.setAgentSession(agent.id, output.sessionId);
         // A turn that Stop is waiting on is still that turn, so it keeps waiting.
         if (phase.turn.kind !== 'interrupting') {
-          this.setTurn(phase, { kind: 'in-flight', writesSinceStart: 0 });
+          this.setTurn(phase, { kind: 'in-flight' });
           this.setStatus('working');
         }
         break;
+      case 'message-consumed': {
+        // claude echoes in the order it reads, so the echo acknowledges the oldest Delivery written.
+        const messageId = phase.unacknowledged.shift();
+        if (messageId !== undefined) this.board.markDeliveriesSent(agent.id, [messageId]);
+        break;
+      }
       case 'text':
         this.board.postMessage({
           threadId: agent.homeThreadId,
@@ -340,30 +365,25 @@ export class AgentRunner {
   }
 
   private onTurnEnded(phase: Running): void {
-    const { turn } = phase;
-    switch (turn.kind) {
-      case 'interrupting':
-        this.enterBetween(phase);
-        break;
-      case 'in-flight':
-        // Nothing was written since the turn started, so no other turn can be coming.
-        if (turn.writesSinceStart === 0) this.enterBetween(phase);
-        else this.setTurn(phase, this.settling(phase));
-        break;
-      case 'between':
-      case 'settling':
-        break;
-    }
+    if (phase.turn.kind === 'between' || phase.turn.kind === 'awaiting-turn') return;
+    // Idle needs every written Delivery to have been read. Otherwise claude may be about to start the turn that reads it.
+    if (phase.unacknowledged.length === 0) this.enterBetween(phase);
+    else this.setTurn(phase, this.awaitingTurn(phase));
   }
 
   // ---- turn state ----
 
-  /** A Message written as a turn was about to end may start its own turn. Only a turn-started tells, so wait for one. */
-  private settling(phase: Running): Turn {
-    const timer = setTimeout(() => {
-      if (this.phase === phase && phase.turn.kind === 'settling') this.enterBetween(phase);
-    }, this.timing.settleMs);
-    return { kind: 'settling', timer };
+  private awaitingTurn(phase: Running): Turn {
+    const timer = setTimeout(() => this.redeliverDropped(phase), this.timing.redeliverMs);
+    return { kind: 'awaiting-turn', timer };
+  }
+
+  /** No turn started for the Deliveries claude never echoed, so claude lost them, for example in an interrupt. Write them again. */
+  private redeliverDropped(phase: Running): void {
+    if (this.phase !== phase || phase.turn.kind !== 'awaiting-turn') return;
+    phase.unacknowledged = [];
+    this.setTurn(phase, { kind: 'between', idleTimer: null });
+    this.deliverPending();
   }
 
   private enterBetween(phase: Running): void {
@@ -419,16 +439,23 @@ export class AgentRunner {
     if (wasWorking) this.reportCrash(info);
   }
 
-  /** Undelivered Messages stay pending, so the next Message resumes the session. Starting again by itself could loop. */
+  /** Deliveries claude had not echoed stay pending, so the next Message resumes the session. Starting again by itself could loop. */
   private reportCrash(info: ExitInfo): void {
     const agent = this.board.getAgent(this.agentId);
     if (!agent) return;
-    const what =
-      info.startError === null
-        ? `${agent.name}'s Claude Code process exited unexpectedly (exit code ${info.code ?? info.signal}).`
-        : `Claude Code could not be started (${info.startError}). Check that \`claude\` is installed and on PATH.`;
-    this.postNote(agent, `${what} Send a Message to resume.`);
+    this.postNote(agent, `${this.describeExit(agent, info)} Send a Message to resume.`);
     this.setStatus('idle');
+  }
+
+  private describeExit(agent: Agent, info: ExitInfo): string {
+    if (info.startError === null) {
+      return `${agent.name}'s Claude Code process exited unexpectedly (exit code ${info.code ?? info.signal}).`;
+    }
+    // Node cannot start a Windows .cmd shim directly, and that is how npm installs `claude`.
+    const hint = /EINVAL|ENOENT/.test(info.startError)
+      ? ' Make sure `claude` is installed and on PATH. On Windows, set JANKO_CLAUDE_COMMAND to the full path of `claude.exe`.'
+      : '';
+    return `Janko could not start \`claude\` (${info.startError}).${hint}`;
   }
 
   // ---- Board helpers ----

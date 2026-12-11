@@ -1,5 +1,6 @@
 {"dir":"in","message":{"type":"user","message":{"role":"user","content":"hi"}}}
-{"dir":"out","message":{"type":"system","subtype":"init","session_id":"e0a11593-47ae-48cf-855c-c0db6d4045e8","model":"claude-haiku-5-5","permissionMode":"bypassPermissions"}}
-{"dir":"out","message":{"type":"assistant","session_id":"e0a11593-47ae-48cf-855c-c0db6d4045e8","parent_tool_use_id":null,"error":"authentication_failed","message":{"role":"assistant","content":[{"type":"text","text":"Not logged in · Please run /login"}]}}}
-{"dir":"out","message":{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","session_id":"e0a11593-47ae-48cf-855c-c0db6d4045e8","num_turns":1,"api_error":"no_credential"}}
+{"dir":"out","message":{"type":"system","subtype":"init","session_id":"03c5a956-4651-4b21-ad11-d72b3156659d","model":"claude-haiku-5-5","permissionMode":"bypassPermissions"}}
+{"dir":"out","message":{"type":"user","session_id":"03c5a956-4651-4b21-ad11-d72b3156659d","parent_tool_use_id":null,"isReplay":true,"message":{"role":"user","content":"hi"}}}
+{"dir":"out","message":{"type":"assistant","session_id":"03c5a956-4651-4b21-ad11-d72b3156659d","parent_tool_use_id":null,"error":"authentication_failed","message":{"role":"assistant","content":[{"type":"text","text":"Not logged in · Please run /login"}]}}}
+{"dir":"out","message":{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","session_id":"03c5a956-4651-4b21-ad11-d72b3156659d","num_turns":1,"api_error":"no_credential"}}
 {"dir":"exit","code":1}

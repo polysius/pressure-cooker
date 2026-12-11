@@ -30,13 +30,14 @@ const pick = (object, keys) => Object.fromEntries(keys.filter((k) => k in object
 const keepers = {
   system: (m) => (m.subtype === 'init' ? pick(m, ['type', 'subtype', 'session_id', 'model', 'permissionMode']) : null),
   assistant: (m) => ({ ...pick(m, ['type', 'session_id', 'parent_tool_use_id', 'error']), message: pick(m.message, ['role', 'content']) }),
-  user: (m) => ({ ...pick(m, ['type', 'session_id', 'parent_tool_use_id']), message: m.message }),
+  // isReplay marks the echo of a message read from stdin (--replay-user-messages): claude's acknowledgment.
+  user: (m) => ({ ...pick(m, ['type', 'session_id', 'parent_tool_use_id', 'isReplay']), message: m.message }),
   result: (m) => pick(m, ['type', 'subtype', 'is_error', 'result', 'session_id', 'num_turns', 'api_error']),
   control_response: (m) => m,
 };
 
 function startSession({ name, model, resume, env }) {
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', model, '--permission-mode', 'bypassPermissions'];
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages', '--model', model, '--permission-mode', 'bypassPermissions'];
   if (resume) args.push('--resume', resume);
   const child = spawn(claudeCommand, args, { cwd: workDir, env, stdio: ['pipe', 'pipe', 'ignore'] });
   const lines = [];
@@ -77,6 +78,13 @@ function startSession({ name, model, resume, env }) {
         setTimeout(() => reject(new Error(`${name}: timed out`)), ms).unref();
       });
     },
+    /** Like waitFor, but gives null instead of failing: for asking "does anything more come?". */
+    waitForOrNull(matches, ms) {
+      return new Promise((resolve) => {
+        waiters.push({ matches, resolve });
+        setTimeout(() => resolve(null), ms).unref();
+      });
+    },
     async finish() {
       child.stdin.end();
       const code = await exited;
@@ -106,6 +114,24 @@ await basic.waitFor(isResult, 30_000);
 basic.say('Reply with exactly: ALIVE');
 await basic.waitFor(isResult);
 await basic.finish();
+
+// Two messages written back to back while the first is still being answered: do they become two turns?
+const backToBack = startSession({ name: 'back-to-back', model: 'haiku', env: cleanEnv() });
+backToBack.say('Reply with exactly: ONE');
+backToBack.say('Reply with exactly: TWO');
+await backToBack.waitFor(isResult);
+await backToBack.waitForOrNull(isResult, 20_000);
+await backToBack.finish();
+
+// A message written during a tool step, and then an interrupt: is the unread message answered, echoed or dropped?
+const queuedThenInterrupted = startSession({ name: 'interrupt-with-queued', model: 'haiku', env: cleanEnv() });
+queuedThenInterrupted.say('Use the Bash tool to run `sleep 30 && echo late`, then report.');
+await queuedThenInterrupted.waitFor(isToolUse);
+queuedThenInterrupted.say('Also say QUEUED.');
+queuedThenInterrupted.send({ type: 'control_request', request_id: 'req_interrupt_2', request: { subtype: 'interrupt' } });
+await queuedThenInterrupted.waitFor(isResult, 30_000);
+await queuedThenInterrupted.waitForOrNull(isResult, 20_000);
+await queuedThenInterrupted.finish();
 
 // The same session resumed on another model.
 const resumed = startSession({ name: 'resume-other-model', model: 'sonnet', resume: first.session_id, env: cleanEnv() });

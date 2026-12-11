@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { encodeInterrupt, encodeUserMessage, parseOutputLine, type ClaudeOutput } from '../../src/engine/protocol';
+import { encodeInterrupt, encodeUserMessage, parseOutputLine, streamJsonArgs, type ClaudeOutput } from '../../src/engine/protocol';
 
 type FixtureLine = { dir: 'in'; message: unknown } | { dir: 'out'; message: unknown } | { dir: 'exit'; code: number };
 
@@ -22,11 +22,22 @@ describe('parsing real claude output', () => {
   test('a session with a plain reply, a tool step with a mid-turn message, an interrupt and a reply after it', () => {
     const outputs = outputsOf('basic');
     const kinds = outputs.map((o) => o.kind);
+    // Each message claude reads is echoed after the turn's init. The one written mid-turn is read after the tool step.
     expect(kinds).toEqual([
-      'turn-started', 'text', 'turn-ended',
-      'turn-started', 'tool-use', 'tool-result', 'text', 'turn-ended',
-      'turn-started', 'tool-use', 'tool-result', 'turn-ended',
-      'turn-started', 'text', 'turn-ended',
+      'turn-started', 'message-consumed', 'text', 'turn-ended',
+      'turn-started', 'message-consumed', 'tool-use', 'tool-result', 'message-consumed', 'text', 'turn-ended',
+      'turn-started', 'message-consumed', 'tool-use', 'tool-result', 'turn-ended',
+      'turn-started', 'message-consumed', 'text', 'turn-ended',
+    ]);
+
+    // An echo is never a reply.
+    const consumed = outputs.flatMap((o) => (o.kind === 'message-consumed' ? [o.text] : []));
+    expect(consumed).toEqual([
+      'Reply with exactly: PONG',
+      'Use the Bash tool to run `sleep 6 && echo done`, then tell me what it printed.',
+      'Also, after that, say BANANA.',
+      'Use the Bash tool to run `sleep 30 && echo late`, then report.',
+      'Reply with exactly: ALIVE',
     ]);
 
     const texts = outputs.flatMap((o) => (o.kind === 'text' ? [o.text] : []));
@@ -59,7 +70,35 @@ describe('parsing real claude output', () => {
 
   test('a missing sign-in is reported as its own output, not as a reply', () => {
     const kinds = outputsOf('signed-out').map((o) => o.kind);
-    expect(kinds).toEqual(['turn-started', 'sign-in-failed', 'turn-ended']);
+    expect(kinds).toEqual(['turn-started', 'message-consumed', 'sign-in-failed', 'turn-ended']);
+  });
+
+  test('two messages written back to back become two turns, each echoed after its own init', () => {
+    const kinds = outputsOf('back-to-back').map((o) => o.kind);
+    expect(kinds).toEqual([
+      'turn-started', 'message-consumed', 'text', 'turn-ended',
+      'turn-started', 'message-consumed', 'text', 'turn-ended',
+    ]);
+  });
+
+  test('a message written during a tool step is not lost by an interrupt: it starts its own turn', () => {
+    const kinds = outputsOf('interrupt-with-queued').map((o) => o.kind);
+    expect(kinds).toEqual([
+      'turn-started', 'message-consumed', 'tool-use', 'tool-result', 'turn-ended',
+      'turn-started', 'message-consumed', 'text', 'turn-ended',
+    ]);
+  });
+
+  test('resuming a session does not replay its old messages', () => {
+    const consumed = outputsOf('resume-other-model').filter((o) => o.kind === 'message-consumed');
+    expect(consumed).toHaveLength(1);
+  });
+
+  test('an echo with its content as text blocks gives the joined text, and a user line that is not an echo gives nothing', () => {
+    const blocks = { type: 'user', isReplay: true, message: { role: 'user', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] } };
+    expect(parseOutputLine(JSON.stringify(blocks))).toEqual([{ kind: 'message-consumed', text: 'ab' }]);
+    const interruptNotice = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } };
+    expect(parseOutputLine(JSON.stringify(interruptNotice))).toEqual([]);
   });
 
   test('lines that are not JSON, unknown line types and subagent steps give no output', () => {
@@ -88,5 +127,9 @@ describe('writing to claude', () => {
     expect(JSON.parse(encodeUserMessage('Reply with exactly: PONG'))).toEqual(sent[0]);
     expect(JSON.parse(encodeInterrupt('req_interrupt_1'))).toEqual(sent.find((m) => JSON.stringify(m).includes('control_request')));
     expect(encodeUserMessage('x').endsWith('\n')).toBe(true);
+  });
+
+  test('claude is started with --replay-user-messages, so it acknowledges what it reads', () => {
+    expect(streamJsonArgs).toContain('--replay-user-messages');
   });
 });
