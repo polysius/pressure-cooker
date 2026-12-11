@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
 import path from 'node:path';
 import { openBoard } from '../core/board';
 import { startServer, type RunningServer } from '../server/server';
@@ -27,10 +27,22 @@ async function start(): Promise<RunningServer> {
   return server;
 }
 
+function reportStartupFailure(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  console.error(JSON.stringify({ event: 'janko.startup-failed', code, message }));
+  const detail =
+    code === 'EADDRINUSE'
+      ? 'Another Janko may already be running on this port. Set JANKO_PORT to pick another port.'
+      : message;
+  dialog.showErrorBox('Janko could not start', detail);
+  app.exit(1);
+}
+
 app.whenReady().then(async () => {
   const server = await start();
   createWindow(server.url);
   console.log(JSON.stringify({ event: 'janko.ready', url: server.url, dataDir: app.getPath('userData') }));
-});
+}).catch(reportStartupFailure);
 
 app.on('window-all-closed', () => app.quit());
