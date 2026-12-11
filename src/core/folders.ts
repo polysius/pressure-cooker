@@ -309,6 +309,8 @@ export class FolderStore {
 function removeEmptyFolders(from: string, through: string): void {
   let folder = from;
   for (;;) {
+    // Never climb above the first folder the move made, whatever form its path was reported in.
+    if (pathKey(folder) !== pathKey(through) && !isInside(folder, through)) return;
     try {
       fs.rmdirSync(folder);
     } catch {
