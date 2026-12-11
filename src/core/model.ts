@@ -103,7 +103,16 @@ export type Thread = {
  */
 export type MessageBody =
   | { kind: 'text'; markdown: string }
-  | { kind: 'tool'; toolUseId: string; name: string; input: unknown; output: string | null; isError: boolean }
+  | {
+      kind: 'tool';
+      toolUseId: string;
+      name: string;
+      input: unknown;
+      output: string | null;
+      isError: boolean;
+      /** For a tool call a subagent made: the tool call that started that subagent. Null for the Agent's own. */
+      parentToolUseId: string | null;
+    }
   | { kind: 'notice'; text: string }
   | RunCard;
 
@@ -188,6 +197,21 @@ export interface Settings {
   rootFolder: string;
   /** The Owner's Handle: what Agents write, such as `@owner`, to put a Mention in the Owner's Inbox. */
   handle: string;
+  /** The tint of an Agent's Messages in each Mode, as `#rrggbb`. Talking is neutral and has none. */
+  modeColors: ModeColors;
+}
+
+/**
+ * What a Thread's Agent is doing, worked out from the last skill run in the Thread (see the glossary). A Thread starts
+ * Talking. Grilling starts when the grilling skills load, Building when poteto-mode runs, and nothing turns it back.
+ */
+export type Mode = 'talking' | 'grilling' | 'building';
+
+export interface ModeColors {
+  grilling: string;
+  building: string;
+  /** The tool lines of poteto-mode's helpers while Building, a lighter shade of `building`. */
+  buildingSubagent: string;
 }
 
 export const defaultSettings: Omit<Settings, 'rootFolder'> = {
@@ -198,6 +222,7 @@ export const defaultSettings: Omit<Settings, 'rootFolder'> = {
   codingModel: 'sonnet',
   codingEffort: 'medium',
   handle: '@owner',
+  modeColors: { grilling: '#3b82c4', building: '#c0392b', buildingSubagent: '#e08a80' },
 };
 
 /**
