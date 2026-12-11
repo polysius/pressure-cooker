@@ -1,6 +1,8 @@
 import { app, BrowserWindow, dialog, Notification as ToastNotification } from 'electron';
+import os from 'node:os';
 import path from 'node:path';
 import { openBoard } from '../core/board';
+import { FolderStore } from '../core/folders';
 import { AgentEngine } from '../engine/engine';
 import { startServer, type RunningServer } from '../server/server';
 import { type Notification } from './notifications';
@@ -69,8 +71,13 @@ async function pickFolder(options: { title?: string; defaultPath?: string }): Pr
 
 async function start(): Promise<RunningServer> {
   const dataDir = app.getPath('userData');
-  const board = openBoard(path.join(dataDir, 'board.sqlite'));
+  // Test runs set PRESSURE_COOKER_ROOT to a scratch folder, so they never make folders in the Owner's home.
+  const defaultRootFolder = process.env.PRESSURE_COOKER_ROOT ?? path.join(os.homedir(), 'Pressure Cooker');
+  const board = openBoard(path.join(dataDir, 'board.sqlite'), { defaultRootFolder });
+  const folders = new FolderStore(() => board.getSettings().rootFolder);
   board.seedDefaultChannels();
+  // Before the engine starts, so every Agent's folder exists when it is woken.
+  folders.repair(board);
   const engine = new AgentEngine({
     board,
     dataDir,
@@ -82,7 +89,7 @@ async function start(): Promise<RunningServer> {
 
   // PRESSURE_COOKER_PORT=0 lets the smoke test pick a free port without clashing with a running Pressure Cooker.
   const port = process.env.PRESSURE_COOKER_PORT === undefined ? DEFAULT_PORT : Number(process.env.PRESSURE_COOKER_PORT);
-  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine, pickFolder });
+  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine, folders, pickFolder });
   engine.start(server.url);
   // After the engine's own start-up changes, so only what happens from here on is announced.
   const stopWatching = watchBoard(board, showNotification);

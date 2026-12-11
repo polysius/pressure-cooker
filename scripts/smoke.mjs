@@ -10,8 +10,10 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import electronPath from 'electron';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-smoke-'));
+// The root folder is scratch too, so the run never makes folders in the Owner's home.
+const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-smoke-root-'));
 // Port 0 picks a free port, so the smoke run never clashes with a Pressure Cooker the Owner has open.
-const env = { ...process.env, PRESSURE_COOKER_DATA_DIR: dataDir, PRESSURE_COOKER_PORT: '0' };
+const env = { ...process.env, PRESSURE_COOKER_DATA_DIR: dataDir, PRESSURE_COOKER_ROOT: rootDir, PRESSURE_COOKER_PORT: '0' };
 // Inside another Electron app (such as the Claude desktop app) this would make Electron act as plain Node.
 delete env.ELECTRON_RUN_AS_NODE;
 
@@ -44,6 +46,11 @@ async function checkApi() {
     if (health.ok !== true) return `/api/health returned ${JSON.stringify(health)}`;
     const state = await (await fetch(`${url}/api/state`)).json();
     if (!Array.isArray(state.channels)) return '/api/state has no channels list';
+    const general = state.channels.find((channel) => channel.name === 'general');
+    if (!general) return '/api/state has no #general';
+    if (!fs.statSync(path.join(rootDir, general.folderName), { throwIfNoEntry: false })?.isDirectory()) {
+      return `#general has no folder at ${path.join(rootDir, general.folderName)}`;
+    }
     return await checkMcpBundle(url);
   } catch (error) {
     return `API request failed: ${error}`;
@@ -90,6 +97,7 @@ async function finish(failure) {
   }
   // Electron's helper processes can hold the folder for a moment after the main process exits.
   fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   if (failure) {
     console.error(`SMOKE FAILED: ${failure}`);
     process.exit(1);

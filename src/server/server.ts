@@ -1,10 +1,14 @@
 // The board core's HTTP and WebSocket API (ADR 0003). v1 has no sign-in: anything on 127.0.0.1 may call it.
 import http from 'node:http';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
+import { resolveAgentChoice } from '../core/agent-choice';
 import { type Board, BoardError, type BoardErrorCode } from '../core/board';
+import type { FolderStore } from '../core/folders';
+import { startsAgentOnNewThread, startsAgentOnReply } from '../core/start-rules';
 import type { AgentId, Author, ChannelId, GuestId, LoggedEvent, ThreadId } from '../core/model';
 import { type AgentControl, agentRoutes } from './agentRoutes';
 import {
@@ -30,6 +34,8 @@ export interface StartServerOptions {
   uiDir?: string;
   /** The Agent engine. Without it the server has no Agent routes. */
   agents?: AgentControl;
+  /** Makes and lists the Channel and Thread folders under the root folder. */
+  folders: FolderStore;
   /** Opens the native folder picker. It resolves to the chosen folder, or null if the Owner cancelled. */
   pickFolder?: (options: { title?: string; defaultPath?: string }) => Promise<string | null>;
 }
@@ -107,7 +113,7 @@ function matchesThread(event: LoggedEvent, threadId: string): boolean {
 }
 
 export async function startServer(options: StartServerOptions): Promise<RunningServer> {
-  const { board, uiDir } = options;
+  const { board, folders, uiDir } = options;
   const host = options.host ?? '127.0.0.1';
   let folderPickerOpen = false;
 
@@ -145,6 +151,11 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     return collect();
   }
 
+  /** The folder names the Agent Threads of a Channel use. A new Thread's folder must not clash with them. */
+  function takenFolderNames(channelId: ChannelId): string[] {
+    return board.listThreads(channelId).flatMap((t) => (t.kind === 'agent' ? [path.basename(t.folder)] : []));
+  }
+
   // Path ids are only looked up, so a wrong one ends in a 404 from the Board.
   const asChannelId = (id: string) => id as ChannelId;
   const asThreadId = (id: string) => id as ThreadId;
@@ -157,15 +168,45 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       return ok(await waitForEvents(query.since, query.wait, query.thread, ctx.closed));
     }),
 
-    route('POST', '/api/channels', async (ctx) => ok(board.createChannel(await ctx.body(createChannelBody)), 201)),
+    route('POST', '/api/channels', async (ctx) => {
+      const channel = board.createChannel(await ctx.body(createChannelBody));
+      try {
+        folders.ensureChannelFolder(channel);
+      } catch (error) {
+        // The Channel exists either way. The repair at the next start, or the next root change, makes the folder.
+        console.error(`Could not make the folder of #${channel.name}`, error);
+      }
+      return ok(channel, 201);
+    }),
+    route('GET', '/api/channels/:id/folders', (ctx) => {
+      const channel = board.getChannel(asChannelId(ctx.params.id ?? ''));
+      if (!channel) throw new BoardError('not-found', `No channel ${ctx.params.id}`);
+      return ok({ folders: folders.listFolders(channel) });
+    }),
     route('PATCH', '/api/channels/:id', async (ctx) =>
       ok(board.updateChannel(asChannelId(ctx.params.id ?? ''), await ctx.body(updateChannelBody))),
     ),
 
     route('POST', '/api/threads', async (ctx) => {
       const body = await ctx.body(createThreadBody);
-      const thread = board.createThread({ ...body, author: ctx.caller });
-      return ok({ thread, messages: board.listMessages(thread.id) }, 201);
+      const { model, effort, ...note } = body;
+      if (!startsAgentOnNewThread(ctx.caller, body.markdown)) {
+        const thread = board.createThread({ ...note, author: ctx.caller });
+        return ok({ thread, messages: board.listMessages(thread.id) }, 201);
+      }
+      if (note.labels !== undefined) throw new HttpError(400, 'labels: a Thread that starts an Agent takes none');
+      const channel = board.getChannel(note.channelId);
+      if (!channel) throw new BoardError('not-found', `No channel ${note.channelId}`);
+      const taken = takenFolderNames(channel.id);
+      const folder = folders.folderForNewThread(channel, note.markdown, taken);
+      const started = board.createAgentThread({
+        channelId: channel.id,
+        markdown: note.markdown,
+        ...(note.title === undefined ? {} : { title: note.title }),
+        folder,
+        ...resolveAgentChoice({ model, effort }, board.getSettings()),
+      });
+      return ok({ thread: started.thread, messages: [started.message] }, 201);
     }),
     route('GET', '/api/threads/:id', (ctx) => {
       const thread = board.getThread(asThreadId(ctx.params.id ?? ''));
@@ -174,12 +215,20 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     }),
     route('POST', '/api/threads/:id/messages', async (ctx) => {
       const { markdown } = await ctx.body(postMessageBody);
-      const message = board.postMessage({
-        threadId: asThreadId(ctx.params.id ?? ''),
-        author: ctx.caller,
-        body: { kind: 'text', markdown },
-      });
-      return ok(message, 201);
+      const threadId = asThreadId(ctx.params.id ?? '');
+      const thread = board.getThread(threadId);
+      if (!thread) throw new BoardError('not-found', `No thread ${threadId}`);
+      if (!startsAgentOnReply(ctx.caller, thread, markdown)) {
+        return ok(board.postMessage({ threadId, author: ctx.caller, body: { kind: 'text', markdown } }), 201);
+      }
+      // The reply names the folder to adopt, and the Note's first Message names a new one.
+      const channel = board.getChannel(thread.channelId);
+      if (!channel) throw new BoardError('not-found', `No channel ${thread.channelId}`);
+      const root = board.listMessages(threadId).find((m) => m.body.kind === 'text');
+      const taken = takenFolderNames(channel.id);
+      const folder = folders.folderForNewThread(channel, markdown, taken, root?.body.kind === 'text' ? root.body.markdown : markdown);
+      const started = board.startAgentInNote({ threadId, markdown, folder, ...resolveAgentChoice({}, board.getSettings()) });
+      return ok(started.message, 201);
     }),
     route('PATCH', '/api/threads/:id/labels', async (ctx) =>
       ok(board.setLabels(asThreadId(ctx.params.id ?? ''), await ctx.body(labelsPatchBody))),
@@ -188,7 +237,14 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     route('POST', '/api/guests', async (ctx) => ok(board.registerGuest((await ctx.body(registerGuestBody)).name))),
 
     route('GET', '/api/settings', () => ok(board.getSettings())),
-    route('PATCH', '/api/settings', async (ctx) => ok(board.updateSettings(await ctx.body(settingsPatchBody)))),
+    route('PATCH', '/api/settings', async (ctx) => {
+      const patch = await ctx.body(settingsPatchBody);
+      const rootChanged = patch.rootFolder !== undefined && patch.rootFolder !== board.getSettings().rootFolder;
+      const settings = board.updateSettings(patch);
+      // Nothing moves. Existing Threads keep their folders, and the new root gets the Channel folders.
+      if (rootChanged) folders.repair(board);
+      return ok(settings);
+    }),
 
     route('POST', '/api/dialogs/folder', async (ctx) => {
       const { pickFolder } = options;
