@@ -17,7 +17,7 @@ export function buildSystemPrompt(agent: Agent, channel: Channel): string {
 
 function taskParagraph(agent: Agent): string {
   const startedOn = agent.startedOnTask
-    ? `You were started on the Task in thread ${agent.startedOnTask} and already hold its Claim. `
+    ? `You were started on the Task in thread ${agent.startedOnTask}, and Janko claimed it for you then. `
     : '';
   return (
     `${startedOn}For a Task you hold, post your progress and results in the Task thread with \`reply\`. ` +
