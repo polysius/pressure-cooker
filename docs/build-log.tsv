@@ -1,0 +1,14 @@
+ts	phase	decision	why	evidence	result
+2026-12-11T03:42:23Z	frame	build v1 by the design's ten steps, in about five PRs through the no-mistakes gate	the Owner asked for the design's build order and a public repo pushed as I see fit	docs/v1-design.md build order	open
+2026-12-11T03:42:24Z	frame	push only through no-mistakes, not plain git push	the Owner's CLAUDE.md, the design doc and memory all say so; the pstack adapter's plain-push override loses to the Owner's own rules	CLAUDE.md, docs/v1-design.md Source control	done
+2026-12-11T03:42:24Z	probe	checked node:sqlite inside Electron 45 main before scaffolding	a native better-sqlite3 rebuild on Windows arm64 would have changed step 1	scratch probe output: electron 45.7.0, node 24.23.0, sqlite 3.54.1	loads, no fallback needed
+2026-12-11T03:42:25Z	probe	recorded real claude -p stream-json sessions before writing the engine	a fake claude written from memory would let engine tests pass against fiction	scripts/record-claude-fixtures.mjs, test/fixtures/claude/	mid-turn message answered same turn, interrupt keeps process, resume switches model
+2026-12-11T03:42:26Z	probe	checked whether queued_turn_count marks a coming turn	the engine needs to know when an Agent is really Idle	scratch probe: second message ran as its own turn while count stayed 0	not usable; engine uses a settle window
+2026-12-11T03:42:27Z	github	seeded main with a README through the GitHub contents API instead of pushing	the gate needs a default branch and a direct push would bypass it	commit dbb6e11	done
+2026-12-11T03:42:28Z	step1	scaffolded Electron 45, Vite 8, React 19, TypeScript 7 with esbuild for main	foundation first so every later step builds on one layout	commit 0b79fc4, scripts/smoke.mjs	smoke OK
+2026-12-11T03:42:29Z	model	wrote src/core/model.ts by hand before delegating	the data shape is the contract every builder codes against	commit 87767d7	done
+2026-12-11T03:42:29Z	step2-3	delegated board core and API to a Sonnet builder, reran its bar myself	Sonnet builds, Opus checks, per the Owner's model rules	commits 01db3ab d512a14	91 tests green, smoke OK
+2026-12-11T03:42:30Z	gate	asked the Owner about the ask-user finding on cross-origin requests	the no-mistakes skill says ask-user findings belong to the Owner	no-mistakes run 01M9HJXCB85FM635NN1JF4SDQX review-2	Owner chose fix
+2026-12-11T03:42:31Z	step4-6	ran the UI builder and the engine plus MCP builder in parallel worktrees	disjoint folders; worktrees keep half-written files out of each other's typecheck	Agent worktrees	open
+2026-12-11T03:51:31Z	gate	had the pipeline fix a startup crash and drop a dead Vite proxy	both were real defects the review found	commits 8d0f0e3 cb064c7	fixed
+2026-12-11T03:51:32Z	github	switched from no-mistakes to plain git push origin and gh-axi PRs	the Owner said to follow the pstack plugin for pushing	memory janko-github-only-on-request; PR 1	run 01M9HJXCB85FM635NN1JF4SDQX cancelled after it had pushed

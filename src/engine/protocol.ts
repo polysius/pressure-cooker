@@ -1,0 +1,111 @@
+// The stream-json wire format of a headless `claude -p` process, kept in one place (ADR 0002).
+// The stdin format is documented only through the Agent SDK, so a Claude Code update could change it.
+// test/fixtures/claude/ holds real recordings (scripts/record-claude-fixtures.mjs) that this file is tested against.
+import { z } from 'zod';
+
+/** What the Agent engine needs to know from one line of a claude process's stdout. */
+export type ClaudeOutput =
+  | { kind: 'turn-started'; sessionId: string; model: string }
+  | { kind: 'text'; text: string }
+  | { kind: 'tool-use'; toolUseId: string; name: string; input: unknown }
+  | { kind: 'tool-result'; toolUseId: string; output: string; isError: boolean }
+  | { kind: 'sign-in-failed'; text: string }
+  | { kind: 'turn-ended'; isError: boolean; result: string };
+
+/** The flags that make `claude -p` speak stream-json in both directions. */
+export const streamJsonArgs = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
+
+export function encodeUserMessage(text: string): string {
+  return JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
+}
+
+/** Stops the current step. The process stays alive and the turn ends with an error result. */
+export function encodeInterrupt(requestId: string): string {
+  return JSON.stringify({ type: 'control_request', request_id: requestId, request: { subtype: 'interrupt' } }) + '\n';
+}
+
+const lineType = z.object({ type: z.string(), subtype: z.string().optional() });
+
+const initLine = z.object({ session_id: z.string(), model: z.string() });
+
+const contentBlock = z.union([
+  z.object({ type: z.literal('text'), text: z.string() }),
+  z.object({ type: z.literal('tool_use'), id: z.string(), name: z.string(), input: z.unknown() }),
+  z.object({
+    type: z.literal('tool_result'),
+    tool_use_id: z.string(),
+    content: z.union([z.string(), z.array(z.object({ type: z.string(), text: z.string().optional() }))]).optional(),
+    is_error: z.boolean().optional(),
+  }),
+  // thinking, images and anything newer carry nothing the Home thread shows.
+  z.object({ type: z.string() }),
+]);
+
+const conversationLine = z.object({
+  parent_tool_use_id: z.string().nullable().optional(),
+  error: z.string().optional(),
+  message: z.object({ content: z.union([z.string(), z.array(contentBlock)]) }),
+});
+
+const resultLine = z.object({ is_error: z.boolean(), result: z.string().optional() });
+
+/** Parses one stdout line. Lines Janko does not use, including a subagent's inner steps, give no output. */
+export function parseOutputLine(line: string): ClaudeOutput[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(line);
+  } catch {
+    return [];
+  }
+  const head = lineType.safeParse(json);
+  if (!head.success) return [];
+
+  switch (head.data.type) {
+    case 'system': {
+      if (head.data.subtype !== 'init') return [];
+      const init = initLine.safeParse(json);
+      return init.success ? [{ kind: 'turn-started', sessionId: init.data.session_id, model: init.data.model }] : [];
+    }
+    case 'assistant':
+    case 'user':
+      return parseConversationLine(head.data.type, json);
+    case 'result': {
+      const result = resultLine.safeParse(json);
+      return result.success ? [{ kind: 'turn-ended', isError: result.data.is_error, result: result.data.result ?? '' }] : [];
+    }
+    default:
+      return [];
+  }
+}
+
+function parseConversationLine(from: 'assistant' | 'user', json: unknown): ClaudeOutput[] {
+  const parsed = conversationLine.safeParse(json);
+  if (!parsed.success || parsed.data.parent_tool_use_id) return [];
+  const { content } = parsed.data.message;
+  const blocks = typeof content === 'string' ? [] : content;
+
+  if (parsed.data.error === 'authentication_failed') {
+    return [{ kind: 'sign-in-failed', text: blocks.map(blockText).join('') }];
+  }
+  return blocks.flatMap((block): ClaudeOutput[] => {
+    if ('id' in block && block.type === 'tool_use') {
+      return [{ kind: 'tool-use', toolUseId: block.id, name: block.name, input: block.input }];
+    }
+    if ('tool_use_id' in block) {
+      return [{ kind: 'tool-result', toolUseId: block.tool_use_id, output: toolResultText(block.content), isError: block.is_error ?? false }];
+    }
+    // The CLI echoes "[Request interrupted by user]" back as user text; only the Agent's own text is a reply.
+    const text = blockText(block);
+    return from === 'assistant' && text ? [{ kind: 'text', text }] : [];
+  });
+}
+
+function blockText(block: z.infer<typeof contentBlock>): string {
+  return 'text' in block && typeof block.text === 'string' ? block.text : '';
+}
+
+function toolResultText(content: string | { type: string; text?: string | undefined }[] | undefined): string {
+  if (content === undefined) return '';
+  if (typeof content === 'string') return content;
+  return content.map((part) => part.text ?? `[${part.type}]`).join('\n');
+}

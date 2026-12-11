@@ -1,0 +1,126 @@
+// A stand-in for `claude -p` in stream-json mode, so the Agent engine can be tested without using the Owner's plan.
+// Its stdout lines have the same shapes as the real recordings in test/fixtures/claude/,
+// and test/engine/fake-claude.test.ts holds it to them.
+//
+// Each user message is a turn. Directives in the message script the turn:
+//   [tool <ms>]      a Bash step that takes <ms>; messages written meanwhile are answered in the same turn
+//   [write <path>]   a Write tool call for <path>
+//   [edit <path>]    an Edit tool call for <path>
+//   [signed-out]     answer like a claude with no sign-in
+//   [exit <code>]    exit at once with <code>
+// The reply is "ok: <message>", plus " | also: <message>" for each message written mid-turn.
+//
+// FAKE_CLAUDE_LOG=<file> appends one JSON line when the process starts (argv, cwd, the names of
+// CLAUDE*, ANTHROPIC* and JANKO* variables it was given) and one per stdin line.
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import readline from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const argv = process.argv.slice(2);
+const flag = (name) => {
+  const index = argv.indexOf(name);
+  return index >= 0 ? argv[index + 1] : undefined;
+};
+
+const sessionId = flag('--resume') ?? randomUUID();
+const model = flag('--model') ?? 'fake-default-model';
+const permissionMode = flag('--permission-mode') ?? 'default';
+
+const logFile = process.env.FAKE_CLAUDE_LOG;
+function log(entry) {
+  if (logFile) fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, ...entry }) + '\n');
+}
+log({
+  kind: 'start',
+  argv,
+  cwd: process.cwd(),
+  envNames: Object.keys(process.env).filter((name) => /^(CLAUDE|ANTHROPIC|JANKO)/.test(name)),
+});
+
+const emit = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+const conversation = (type, content, extra = {}) =>
+  emit({ type, session_id: sessionId, parent_tool_use_id: null, ...extra, message: { role: type, content } });
+const result = ({ isError, text, subtype = 'success', apiError }) =>
+  emit({ type: 'result', subtype, is_error: isError, result: text, session_id: sessionId, num_turns: 1, ...(apiError ? { api_error: apiError } : {}) });
+
+let toolCounter = 0;
+const nextToolId = () => `toolu_fake_${++toolCounter}`;
+
+let currentTurn = null;
+const inbox = [];
+
+async function runTurn(text) {
+  const turn = { midTurn: [], abort: new AbortController() };
+  currentTurn = turn;
+  emit({ type: 'system', subtype: 'init', session_id: sessionId, model, permissionMode });
+
+  const exit = text.match(/\[exit (\d+)\]/);
+  if (exit) process.exit(Number(exit[1]));
+
+  if (text.includes('[signed-out]')) {
+    const notice = 'Not logged in · Please run /login';
+    conversation('assistant', [{ type: 'text', text: notice }], { error: 'authentication_failed' });
+    result({ isError: true, text: notice, apiError: 'no_credential' });
+    return;
+  }
+
+  for (const [, verb, filePath] of text.matchAll(/\[(write|edit) ([^\]]+)\]/g)) {
+    const id = nextToolId();
+    const input = verb === 'write' ? { file_path: filePath, content: 'fake' } : { file_path: filePath, old_string: 'a', new_string: 'b' };
+    conversation('assistant', [{ type: 'tool_use', id, name: verb === 'write' ? 'Write' : 'Edit', input }]);
+    conversation('user', [{ tool_use_id: id, type: 'tool_result', content: `updated ${filePath}`, is_error: false }]);
+  }
+
+  const tool = text.match(/\[tool (\d+)\]/);
+  if (tool) {
+    const id = nextToolId();
+    conversation('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: `sleep ${tool[1]}ms` } }]);
+    try {
+      await sleep(Number(tool[1]), undefined, { signal: turn.abort.signal });
+    } catch {
+      conversation('user', [{ type: 'tool_result', content: "The user doesn't want to proceed with this tool use.", is_error: true, tool_use_id: id }]);
+      conversation('user', [{ type: 'text', text: '[Request interrupted by user]' }]);
+      result({ isError: true, text: '', subtype: 'error_during_execution' });
+      return;
+    }
+    conversation('user', [{ tool_use_id: id, type: 'tool_result', content: 'done', is_error: false }]);
+  }
+
+  const reply = [`ok: ${text}`, ...turn.midTurn.map((message) => `also: ${message}`)].join(' | ');
+  conversation('assistant', [{ type: 'text', text: reply }]);
+  result({ isError: false, text: reply });
+}
+
+let running = Promise.resolve();
+function pump() {
+  if (currentTurn || inbox.length === 0) return;
+  const text = inbox.shift();
+  running = runTurn(text).finally(() => {
+    currentTurn = null;
+    pump();
+  });
+}
+
+const input = readline.createInterface({ input: process.stdin });
+input.on('line', (line) => {
+  if (!line.trim()) return;
+  log({ kind: 'stdin', line });
+  const message = JSON.parse(line);
+  if (message.type === 'control_request' && message.request?.subtype === 'interrupt') {
+    emit({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { still_queued: [] } } });
+    currentTurn?.abort.abort();
+    return;
+  }
+  if (message.type !== 'user') return;
+  const text = typeof message.message.content === 'string' ? message.message.content : JSON.stringify(message.message.content);
+  if (currentTurn) currentTurn.midTurn.push(text);
+  else {
+    inbox.push(text);
+    pump();
+  }
+});
+input.on('close', async () => {
+  await running;
+  process.exit(0);
+});

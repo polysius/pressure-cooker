@@ -1,0 +1,319 @@
+// The board core's HTTP and WebSocket API (ADR 0003). v1 has no sign-in: anything on 127.0.0.1 may call it.
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { WebSocket, WebSocketServer } from 'ws';
+import type { ZodType } from 'zod';
+import { ZodError } from 'zod';
+import { type Board, BoardError } from '../core/board';
+import type { AgentId, Author, ChannelId, GuestId, LoggedEvent, ThreadId } from '../core/model';
+import {
+  createChannelBody,
+  createThreadBody,
+  eventsQuery,
+  eventsWsQuery,
+  labelsPatchBody,
+  postMessageBody,
+  registerGuestBody,
+  settingsPatchBody,
+  updateChannelBody,
+} from './schemas';
+import { serveStatic } from './staticFiles';
+
+export interface StartServerOptions {
+  board: Board;
+  port: number;
+  host?: string;
+  /** A built UI folder to serve for non-API GET paths. */
+  uiDir?: string;
+}
+
+export interface RunningServer {
+  url: string;
+  port: number;
+  close(): Promise<void>;
+}
+
+const MAX_BODY_BYTES = 1_000_000;
+
+/** An error that becomes an HTTP response with this status. */
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+interface Reply {
+  status: number;
+  body: unknown;
+}
+
+interface RequestContext {
+  params: Record<string, string>;
+  query: URLSearchParams;
+  /** Who is calling, from the X-Janko-As header. */
+  caller: Author;
+  /** Parses the JSON body with a schema; 400 if it is missing, not JSON or does not fit. */
+  body<T>(schema: ZodType<T>): Promise<T>;
+  /** Parses the query string with a schema; 400 if it does not fit. */
+  parseQuery<T>(schema: ZodType<T>): T;
+  /** Resolves when the client goes away, so long polls can stop waiting. */
+  closed: Promise<void>;
+}
+
+type Handler = (ctx: RequestContext) => Reply | Promise<Reply>;
+
+interface Route {
+  method: string;
+  pattern: RegExp;
+  paramNames: string[];
+  handler: Handler;
+}
+
+function route(method: string, path: string, handler: Handler): Route {
+  const paramNames: string[] = [];
+  const source = path.replace(/:(\w+)/g, (_match, name: string) => {
+    paramNames.push(name);
+    return '([^/]+)';
+  });
+  return { method, pattern: new RegExp(`^${source}$`), paramNames, handler };
+}
+
+const ok = (body: unknown, status = 200): Reply => ({ status, body });
+
+function describeZodError(error: ZodError): string {
+  return error.issues.map((issue) => `${issue.path.join('.') || 'body'}: ${issue.message}`).join('; ');
+}
+
+function matchesThread(event: LoggedEvent, threadId: string): boolean {
+  return event.event.type === 'message' && event.event.message.threadId === threadId;
+}
+
+export async function startServer(options: StartServerOptions): Promise<RunningServer> {
+  const { board, uiDir } = options;
+  const host = options.host ?? '127.0.0.1';
+
+  function resolveCaller(header: string | string[] | undefined): Author {
+    const value = Array.isArray(header) ? header[0] : header;
+    if (value === undefined || value === 'owner') return { kind: 'owner' };
+    const agent = board.getAgent(value as AgentId);
+    if (agent) return { kind: 'agent', agentId: agent.id };
+    const guest = board.getGuest(value as GuestId);
+    if (guest) return { kind: 'guest', guestId: guest.id };
+    throw new HttpError(400, `Unknown X-Janko-As identity: ${value}`);
+  }
+
+  /** Events after `since`, waiting up to `waitMs` for the first one if there are none yet. */
+  async function waitForEvents(since: number, waitMs: number, threadId: string | undefined, closed: Promise<void>) {
+    const collect = () => {
+      const events = board.eventsSince(since).filter((e) => threadId === undefined || matchesThread(e, threadId));
+      return { events, seq: board.latestSeq() };
+    };
+    const now = collect();
+    if (now.events.length > 0 || waitMs === 0) return now;
+
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, waitMs);
+      const unsubscribe = board.subscribe(() => {
+        if (collect().events.length > 0) done();
+      });
+      void closed.then(done);
+      function done() {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      }
+    });
+    return collect();
+  }
+
+  // Path ids are only looked up, so a wrong one ends in a 404 from the Board.
+  const asChannelId = (id: string) => id as ChannelId;
+  const asThreadId = (id: string) => id as ThreadId;
+
+  const routes: Route[] = [
+    route('GET', '/api/health', () => ok({ ok: true })),
+    route('GET', '/api/state', () => ok(board.snapshot())),
+    route('GET', '/api/events', async (ctx) => {
+      const query = ctx.parseQuery(eventsQuery);
+      return ok(await waitForEvents(query.since, query.wait, query.thread, ctx.closed));
+    }),
+
+    route('POST', '/api/channels', async (ctx) => ok(board.createChannel(await ctx.body(createChannelBody)), 201)),
+    route('PATCH', '/api/channels/:id', async (ctx) =>
+      ok(board.updateChannel(asChannelId(ctx.params.id ?? ''), await ctx.body(updateChannelBody))),
+    ),
+
+    route('POST', '/api/threads', async (ctx) => {
+      const body = await ctx.body(createThreadBody);
+      const thread = board.createThread({ ...body, author: ctx.caller });
+      return ok({ thread, messages: board.listMessages(thread.id) }, 201);
+    }),
+    route('GET', '/api/threads/:id', (ctx) => {
+      const thread = board.getThread(asThreadId(ctx.params.id ?? ''));
+      if (!thread) throw new BoardError('not-found', `No thread ${ctx.params.id}`);
+      return ok({ thread, messages: board.listMessages(thread.id) });
+    }),
+    route('POST', '/api/threads/:id/messages', async (ctx) => {
+      const { markdown } = await ctx.body(postMessageBody);
+      const message = board.postMessage({
+        threadId: asThreadId(ctx.params.id ?? ''),
+        author: ctx.caller,
+        body: { kind: 'text', markdown },
+      });
+      return ok(message, 201);
+    }),
+    route('PATCH', '/api/threads/:id/labels', async (ctx) =>
+      ok(board.setLabels(asThreadId(ctx.params.id ?? ''), await ctx.body(labelsPatchBody))),
+    ),
+
+    route('POST', '/api/guests', async (ctx) => ok(board.registerGuest((await ctx.body(registerGuestBody)).name))),
+
+    route('GET', '/api/settings', () => ok(board.getSettings())),
+    route('PATCH', '/api/settings', async (ctx) => ok(board.updateSettings(await ctx.body(settingsPatchBody)))),
+  ];
+
+  async function readJson(req: http.IncomingMessage): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) throw new HttpError(413, 'Request body is too large');
+      chunks.push(chunk);
+    }
+    if (size === 0) throw new HttpError(400, 'Request body is required');
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      throw new HttpError(400, 'Request body is not valid JSON');
+    }
+  }
+
+  function parseWith<T>(schema: ZodType<T>, value: unknown): T {
+    const result = schema.safeParse(value);
+    if (!result.success) throw new HttpError(400, describeZodError(result.error));
+    return result.data;
+  }
+
+  /** Loopback names only, which blocks cross-site requests and DNS rebinding. No Origin means a local process. */
+  function isAllowedPeer(req: http.IncomingMessage): boolean {
+    const { port } = server.address() as AddressInfo;
+    const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+    const origin = req.headers.origin;
+    return hosts.includes(req.headers.host ?? '') && (origin === undefined || hosts.some((h) => origin === `http://${h}`));
+  }
+
+  function refuse(res: http.ServerResponse, status: number, message: string): void {
+    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: message }));
+  }
+
+  async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<Reply> {
+    const method = req.method ?? 'GET';
+    const candidates = routes.filter((r) => r.pattern.test(url.pathname));
+    if (candidates.length === 0) throw new HttpError(404, `No such endpoint: ${url.pathname}`);
+    const match = candidates.find((r) => r.method === method);
+    if (!match) throw new HttpError(405, `${method} is not allowed on ${url.pathname}`);
+
+    if (['POST', 'PATCH', 'PUT'].includes(method) && !/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
+      throw new HttpError(415, 'Content-Type must be application/json');
+    }
+
+    const values = match.pattern.exec(url.pathname)?.slice(1) ?? [];
+    let params: Record<string, string>;
+    try {
+      params = Object.fromEntries(match.paramNames.map((name, i) => [name, decodeURIComponent(values[i] ?? '')]));
+    } catch {
+      throw new HttpError(400, 'Malformed percent-encoding in the path');
+    }
+    const closed = new Promise<void>((resolve) => res.once('close', resolve));
+    return match.handler({
+      params,
+      query: url.searchParams,
+      caller: resolveCaller(req.headers['x-janko-as']),
+      body: async (schema) => parseWith(schema, await readJson(req)),
+      parseQuery: (schema) => parseWith(schema, Object.fromEntries(url.searchParams)),
+      closed,
+    });
+  }
+
+  function toReply(error: unknown): Reply {
+    if (error instanceof HttpError) return { status: error.status, body: { error: error.message } };
+    if (error instanceof ZodError) return { status: 400, body: { error: describeZodError(error) } };
+    if (error instanceof BoardError) {
+      const status = error.code === 'not-found' ? 404 : error.code === 'conflict' ? 409 : 400;
+      return { status, body: { error: error.message } };
+    }
+    console.error('Unhandled API error', error);
+    return { status: 500, body: { error: 'Internal error' } };
+  }
+
+  const server = http.createServer((req, res) => {
+    if (!isAllowedPeer(req)) {
+      refuse(res, 403, 'Host or Origin is not allowed');
+      return;
+    }
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (url.pathname.startsWith('/api/')) {
+      handleApi(req, res, url)
+        .catch(toReply)
+        .then((reply) => {
+          if (!res.writableEnded) res.writeHead(reply.status, { 'content-type': 'application/json' }).end(JSON.stringify(reply.body));
+        });
+      return;
+    }
+    if (uiDir && req.method === 'GET') {
+      serveStatic(uiDir, url.pathname, res);
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  // WebSocket: every event after `since`, then each new one as it is committed.
+  const sockets = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    if (!isAllowedPeer(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const query = eventsWsQuery.safeParse(Object.fromEntries(url.searchParams));
+    if (url.pathname !== '/api/events/ws' || !query.success) {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    sockets.handleUpgrade(req, socket, head, (ws) => streamEvents(ws, query.data.since));
+  });
+
+  function streamEvents(ws: WebSocket, since: number): void {
+    let lastSent = since;
+    const send = (event: LoggedEvent) => {
+      if (event.seq <= lastSent || ws.readyState !== WebSocket.OPEN) return;
+      lastSent = event.seq;
+      ws.send(JSON.stringify(event));
+    };
+    // Everything below runs synchronously, so no event can slip between the backlog and the live feed.
+    board.eventsSince(since).forEach(send);
+    const unsubscribe = board.subscribe(send);
+    ws.on('close', unsubscribe);
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(options.port, host, resolve);
+  });
+  const { port } = server.address() as AddressInfo;
+
+  return {
+    url: `http://${host}:${port}`,
+    port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const client of sockets.clients) client.terminate();
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
+}

@@ -1,0 +1,291 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { BoardError, openBoard } from '../../src/core/board';
+import { defaultSettings, type LoggedEvent } from '../../src/core/model';
+import { newBoardWithChannel, owner } from './helpers';
+
+describe('event log', () => {
+  it('appends one event per change, in order, with increasing seq', () => {
+    const { board, channel } = newBoardWithChannel();
+    const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'Hello' });
+
+    const events = board.eventsSince(0);
+    expect(events.map((e) => e.event.type)).toEqual(['channel', 'thread', 'message']);
+    expect(events.map((e) => e.seq)).toEqual([1, 2, 3]);
+    expect(events[1]?.event).toMatchObject({ type: 'thread', thread: { id: thread.id } });
+  });
+
+  it('returns only events after the given seq', () => {
+    const { board, channel } = newBoardWithChannel();
+    board.createThread({ channelId: channel.id, author: owner, markdown: 'Hello' });
+    expect(board.eventsSince(2).map((e) => e.seq)).toEqual([3]);
+    expect(board.eventsSince(3)).toEqual([]);
+  });
+
+  it('tells subscribers about events only after the transaction committed', () => {
+    const { board, channel } = newBoardWithChannel();
+    const heard: LoggedEvent[] = [];
+    let visibleWhenHeard: number[] = [];
+    board.subscribe((event) => {
+      heard.push(event);
+      // Reading back from inside the listener shows everything committed.
+      visibleWhenHeard = board.eventsSince(0).map((e) => e.seq);
+    });
+
+    board.createThread({ channelId: channel.id, author: owner, markdown: 'Hello' });
+
+    expect(heard.map((e) => e.event.type)).toEqual(['thread', 'message']);
+    expect(visibleWhenHeard).toEqual([1, 2, 3]);
+  });
+
+  it('announces nothing and logs nothing when a mutation fails', () => {
+    const { board, channel } = newBoardWithChannel();
+    const heard: LoggedEvent[] = [];
+    board.subscribe((event) => heard.push(event));
+    const before = board.latestSeq();
+
+    expect(() => board.createChannel({ name: 'build' })).toThrow(BoardError);
+    expect(() =>
+      board.createThread({ channelId: channel.id, author: { kind: 'guest', guestId: 'gu_nobody' as never }, markdown: 'x' }),
+    ).toThrow(BoardError);
+
+    expect(heard).toEqual([]);
+    expect(board.latestSeq()).toBe(before);
+    expect(board.listThreads()).toEqual([]);
+  });
+
+  it('stops notifying after unsubscribe', () => {
+    const { board, channel } = newBoardWithChannel();
+    const heard: LoggedEvent[] = [];
+    const unsubscribe = board.subscribe((event) => heard.push(event));
+    unsubscribe();
+    board.createThread({ channelId: channel.id, author: owner, markdown: 'Hello' });
+    expect(heard).toEqual([]);
+  });
+});
+
+describe('channels', () => {
+  it('rejects duplicate names, on create and on rename', () => {
+    const { board } = newBoardWithChannel();
+    const other = board.createChannel({ name: 'general' });
+    expect(() => board.createChannel({ name: 'build' })).toThrow(/already exists/);
+    expect(() => board.updateChannel(other.id, { name: 'build' })).toThrow(/already exists/);
+    expect(board.updateChannel(other.id, { name: 'general' }).name).toBe('general');
+  });
+
+  it('updates name, project folder and starter, and keeps untouched fields', () => {
+    const { board, channel } = newBoardWithChannel();
+    const starter = { command: '/pstack:poteto-mode', model: null };
+    const updated = board.updateChannel(channel.id, { projectFolder: 'C:\\code', starter });
+    expect(updated).toMatchObject({ name: 'build', projectFolder: 'C:\\code', starter });
+    expect(board.updateChannel(channel.id, { starter: null }).starter).toBeNull();
+    expect(board.listChannels()).toHaveLength(1);
+  });
+
+  it('refuses to update an unknown channel', () => {
+    const { board } = newBoardWithChannel();
+    expect(() => board.updateChannel('ch_missing' as never, { name: 'x' })).toThrow(/No channel/);
+  });
+});
+
+describe('threads', () => {
+  it('creates a plain thread with its root text message', () => {
+    const { board, channel } = newBoardWithChannel();
+    const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'First **idea**', labels: { kind: 'idea' } });
+
+    expect(thread).toMatchObject({ kind: 'plain', channelId: channel.id, labels: { kind: 'idea' }, createdBy: owner });
+    expect(board.listMessages(thread.id)).toMatchObject([{ author: owner, body: { kind: 'text', markdown: 'First **idea**' } }]);
+  });
+
+  it('defaults the title to the first non-empty line, trimmed to 80 characters', () => {
+    const { board, channel } = newBoardWithChannel();
+    const make = (markdown: string, title?: string) =>
+      board.createThread({ channelId: channel.id, author: owner, markdown, title }).title;
+
+    expect(make('\n\n   Second line wins  \nthird')).toBe('Second line wins');
+    expect(make('x'.repeat(100))).toBe('x'.repeat(80));
+    expect(make('body', 'Given title')).toBe('Given title');
+  });
+
+  it('prefixes ids as the design says', () => {
+    const { board, channel } = newBoardWithChannel();
+    const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'x' });
+    const [message] = board.listMessages(thread.id);
+    expect(channel.id).toMatch(/^ch_[\w-]{8,}$/);
+    expect(thread.id).toMatch(/^th_[\w-]{8,}$/);
+    expect(message?.id).toMatch(/^msg_[\w-]{8,}$/);
+  });
+
+  it('lists messages in the order they were posted and moves the thread activity forward', () => {
+    const { board, channel } = newBoardWithChannel();
+    const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'root' });
+    board.postMessage({ threadId: thread.id, author: owner, body: { kind: 'text', markdown: 'one' } });
+    board.postMessage({ threadId: thread.id, author: owner, body: { kind: 'text', markdown: 'two' } });
+
+    const texts = board.listMessages(thread.id).map((m) => (m.body.kind === 'text' ? m.body.markdown : ''));
+    expect(texts).toEqual(['root', 'one', 'two']);
+    const last = board.listMessages(thread.id).at(-1);
+    expect(board.getThread(thread.id)?.lastActivityAt).toBe(last?.createdAt);
+  });
+
+  it('refuses to post to an unknown thread', () => {
+    const { board } = newBoardWithChannel();
+    expect(() =>
+      board.postMessage({ threadId: 'th_missing' as never, author: owner, body: { kind: 'text', markdown: 'x' } }),
+    ).toThrow(/No thread/);
+  });
+});
+
+describe('labels', () => {
+  it('merges new keys, overwrites existing ones and removes keys set to null', () => {
+    const { board, channel } = newBoardWithChannel();
+    const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'x', labels: { kind: 'bug', area: 'ui' } });
+
+    const merged = board.setLabels(thread.id, { kind: 'feature', priority: 'high' });
+    expect(merged.labels).toEqual({ kind: 'feature', area: 'ui', priority: 'high' });
+
+    const removed = board.setLabels(thread.id, { area: null, missing: null });
+    expect(removed.labels).toEqual({ kind: 'feature', priority: 'high' });
+    expect(board.getThread(thread.id)?.labels).toEqual({ kind: 'feature', priority: 'high' });
+  });
+
+  it('emits a thread event carrying the new labels', () => {
+    const { board, channel } = newBoardWithChannel();
+    const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'x' });
+    board.setLabels(thread.id, { kind: 'bug' });
+    expect(board.eventsSince(0).at(-1)?.event).toMatchObject({ type: 'thread', thread: { labels: { kind: 'bug' } } });
+  });
+});
+
+describe('tool calls', () => {
+  it('fills in a tool message output later and emits the updated message', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const call = board.postMessage({
+      threadId: agent.homeThreadId,
+      author: { kind: 'agent', agentId: agent.id },
+      body: { kind: 'tool', toolUseId: 'toolu_1', name: 'Read', input: { path: 'a.ts' }, output: null, isError: false },
+    });
+
+    const updated = board.updateToolCall({ messageId: call.id, output: 'file text', isError: true });
+
+    expect(updated.body).toEqual({ kind: 'tool', toolUseId: 'toolu_1', name: 'Read', input: { path: 'a.ts' }, output: 'file text', isError: true });
+    expect(board.getMessage(call.id)).toEqual(updated);
+    expect(board.eventsSince(0).at(-1)?.event).toEqual({ type: 'message', message: updated });
+  });
+
+  it('refuses to update a message that is not a tool call', () => {
+    const { board, channel } = newBoardWithChannel();
+    const thread = board.createThread({ channelId: channel.id, author: owner, markdown: 'x' });
+    const [root] = board.listMessages(thread.id);
+    expect(() => board.updateToolCall({ messageId: root!.id, output: 'o', isError: false })).toThrow(/not a tool call/);
+  });
+});
+
+describe('agents', () => {
+  it('creates an idle Agent with a Home thread titled with its name', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: 'opus' });
+
+    expect(agent).toMatchObject({ name: 'Ada', status: 'idle', model: 'opus', sessionId: null, handedOffFrom: null, startedOnTask: null });
+    expect(board.getThread(agent.homeThreadId)).toMatchObject({ kind: 'home', agentId: agent.id, title: 'Ada', channelId: channel.id });
+    expect(board.listAgents()).toEqual([agent]);
+  });
+
+  it('records the status, session and model changes with agent events', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    board.setAgentStatus(agent.id, 'working');
+    board.setAgentSession(agent.id, 'sess-1');
+    const final = board.setAgentModel(agent.id, 'sonnet');
+
+    expect(final).toMatchObject({ status: 'working', sessionId: 'sess-1', model: 'sonnet' });
+    expect(board.getAgent(agent.id)).toEqual(final);
+    expect(board.eventsSince(0).filter((e) => e.event.type === 'agent')).toHaveLength(4);
+  });
+
+  it('notes a hand-off in the new Agent\'s Home thread', () => {
+    const { board, channel } = newBoardWithChannel();
+    const first = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const second = board.createAgent({ name: 'Bob', channelId: channel.id, projectFolder: 'C:\\code', model: null, handedOffFrom: first.id });
+    expect(second.handedOffFrom).toBe(first.id);
+    expect(board.listMessages(second.homeThreadId)).toMatchObject([{ body: { kind: 'note', text: 'Handed off from Ada.' } }]);
+  });
+});
+
+describe('guests', () => {
+  it('registers a Guest once per name', () => {
+    const { board } = newBoardWithChannel();
+    const first = board.registerGuest('claude-session-a');
+    const again = board.registerGuest('claude-session-a');
+    expect(again).toEqual(first);
+    expect(board.listGuests()).toHaveLength(1);
+    expect(first.id).toMatch(/^gu_/);
+    expect(board.eventsSince(0).filter((e) => e.event.type === 'guest')).toHaveLength(1);
+  });
+});
+
+describe('settings', () => {
+  it('starts from the defaults and merges updates', () => {
+    const { board } = newBoardWithChannel();
+    expect(board.getSettings()).toEqual(defaultSettings);
+    expect(defaultSettings.loopLimit).toBe(20);
+
+    const updated = board.updateSettings({ loopLimit: 5 });
+    expect(updated).toEqual({ loopLimit: 5, idleTimeoutMinutes: defaultSettings.idleTimeoutMinutes });
+    expect(board.getSettings()).toEqual(updated);
+    expect(board.eventsSince(0).at(-1)?.event).toEqual({ type: 'settings', settings: updated });
+  });
+});
+
+describe('snapshot', () => {
+  it('returns everything plus the latest event seq', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const guest = board.registerGuest('g');
+    const snapshot = board.snapshot();
+
+    expect(snapshot.channels).toEqual([channel]);
+    expect(snapshot.agents).toEqual([agent]);
+    expect(snapshot.guests).toEqual([guest]);
+    expect(snapshot.threads.map((t) => t.id)).toEqual([agent.homeThreadId]);
+    expect(snapshot.settings).toEqual(defaultSettings);
+    expect(snapshot.seq).toBe(board.latestSeq());
+    expect(snapshot.seq).toBe(board.eventsSince(0).at(-1)?.seq);
+  });
+});
+
+describe('a file database', () => {
+  const folders: string[] = [];
+  afterEach(() => {
+    for (const folder of folders.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  it('keeps everything, including the event log, across reopening', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-board-'));
+    folders.push(folder);
+    const file = path.join(folder, 'board.sqlite');
+
+    const first = openBoard(file);
+    const channel = first.createChannel({ name: 'build', starter: { command: '/x', model: 'opus' } });
+    const thread = first.createThread({ channelId: channel.id, author: owner, markdown: 'Remember me', labels: { a: 'b' } });
+    const agent = first.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    first.updateSettings({ loopLimit: 7 });
+    const seq = first.latestSeq();
+    first.close();
+
+    const second = openBoard(file);
+    expect(second.listChannels()).toEqual([channel]);
+    expect(second.getThread(thread.id)).toEqual(thread);
+    expect(second.listMessages(thread.id)).toHaveLength(1);
+    expect(second.getAgent(agent.id)).toEqual(agent);
+    expect(second.getSettings().loopLimit).toBe(7);
+    expect(second.latestSeq()).toBe(seq);
+
+    second.createThread({ channelId: channel.id, author: owner, markdown: 'more' });
+    expect(second.latestSeq()).toBeGreaterThan(seq);
+    second.close();
+  });
+});
