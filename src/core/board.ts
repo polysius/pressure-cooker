@@ -41,7 +41,7 @@ import {
   taskStatusColumns,
   threadFromRow,
 } from './rows';
-import { addedColumns, schemaSql } from './schema';
+import { addedColumns, deliveriesTable, schemaSql } from './schema';
 import { decide, noteFor, type TaskCommand } from './tasks';
 
 export type BoardErrorCode = 'not-found' | 'conflict' | 'invalid' | 'forbidden';
@@ -200,12 +200,34 @@ function addMissingColumns(db: DatabaseSync): void {
   }
 }
 
+/** A database from before `dropped` has a check constraint that refuses it, and SQLite cannot change a constraint in place. */
+function allowDroppedDeliveries(db: DatabaseSync): void {
+  const table = db.prepare("select sql from sqlite_master where type = 'table' and name = 'deliveries'").get();
+  if (typeof table?.sql !== 'string' || table.sql.includes("'dropped'")) return;
+  // One transaction, so a failure leaves the old table as it was and the next open tries again.
+  db.exec('begin');
+  try {
+    db.exec(`
+      alter table deliveries rename to deliveries_old;
+      ${deliveriesTable('')}
+      insert into deliveries (id, agent_id, message_id, state) select id, agent_id, message_id, state from deliveries_old;
+      drop table deliveries_old;
+      create index if not exists deliveries_by_agent on deliveries(agent_id, state, id);
+    `);
+    db.exec('commit');
+  } catch (error) {
+    db.exec('rollback');
+    throw error;
+  }
+}
+
 export function openBoard(path: string): Board {
   const db = new DatabaseSync(path);
   if (path !== ':memory:') db.exec('pragma journal_mode = wal');
   db.exec('pragma foreign_keys = on');
   db.exec(schemaSql);
   addMissingColumns(db);
+  allowDroppedDeliveries(db);
   return new Board(db);
 }
 
@@ -1018,6 +1040,11 @@ export class Board {
       const mark = this.db.prepare("update deliveries set state = 'sent' where agent_id = ? and message_id = ? and state = 'pending'");
       for (const messageId of messageIds) mark.run(agentId, messageId);
     });
+  }
+
+  /** Stop gives up every Delivery the Agent has not been handed. Returns how many there were. */
+  dropPendingDeliveries(agentId: AgentId): number {
+    return this.write(() => Number(this.db.prepare("update deliveries set state = 'dropped' where agent_id = ? and state = 'pending'").run(agentId).changes));
   }
 
   private recordDelivery(thread: Thread, message: Message): void {

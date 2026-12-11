@@ -6,7 +6,7 @@ import { z } from 'zod';
 /** What the Agent engine needs to know from one line of a claude process's stdout. */
 export type ClaudeOutput =
   | { kind: 'turn-started'; sessionId: string; model: string }
-  /** claude read one of our stdin messages. It echoes them in the order it reads them, so this acknowledges the oldest unacknowledged one. */
+  /** claude read one of our stdin messages and echoes its text. A message written twice is echoed twice, so the runner matches by text. */
   | { kind: 'message-consumed'; text: string }
   | { kind: 'text'; text: string }
   | { kind: 'tool-use'; toolUseId: string; name: string; input: unknown }

@@ -316,6 +316,10 @@ describe('Messages while an Agent works', () => {
 
     h.engine.stop(agent.id);
     await until(() => h.status(agent) === 'idle' && !isAlive(pid), 'the kill after the grace period');
+    await pause(500);
+    // The stopped Message is not run again by a process that replaces the killed one.
+    expect(h.starts()).toHaveLength(1);
+    expect(h.replies(agent)).toEqual([]);
 
     h.say(agent, 'are you there');
     await until(() => h.replies(agent).length === 1, 'the answer');
@@ -361,7 +365,7 @@ describe('Deliveries are acknowledged by claude, not by the write', () => {
     expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
   });
 
-  it('keeps an unread Message pending when Stop has to kill the process, and the next start answers it', async () => {
+  it('drops an unread Message when Stop kills the process, and does not run it on the next start', async () => {
     const h = setup();
     const agent = h.createAgent();
     h.say(agent, '[tool 30000] [deaf] a step that ignores the interrupt');
@@ -371,13 +375,15 @@ describe('Deliveries are acknowledged by claude, not by the write', () => {
     const [{ pid }] = h.starts() as [LogEntry];
 
     h.engine.stop(agent.id);
-    await until(() => !isAlive(pid), 'the kill after the grace period');
+    await until(() => !isAlive(pid) && h.status(agent) === 'idle', 'the kill');
+    await pause(500);
 
-    // The killed process never read it, so the process that replaces it is given it.
-    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the answer');
-    expect(h.replies(agent)).toEqual(['ok: did you see this']);
-    expect(h.starts()).toHaveLength(2);
-    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'dropped']);
+    expect(notes(h, agent)).toEqual([
+      'Stopped. 1 Message it had not read yet was not delivered. Send it again if you still want it.',
+    ]);
+    expect(h.starts()).toHaveLength(1);
+    expect(h.replies(agent)).toEqual([]);
   });
 
   it('does not wake an Ended Agent for a Message that was unread when it ended, but a later reply wakes it and gets both answered', async () => {
@@ -740,7 +746,7 @@ describe('Stop with no step to interrupt', () => {
     expect(h.starts()).toHaveLength(1);
   });
 
-  it('goes Idle without restarting for a Message claude had not read, and the next Message gets both answered in order', async () => {
+  it('goes Idle without restarting, drops a Message claude had not read, and answers the next Message alone', async () => {
     const h = setup({ redeliverMs: 5000 });
     const agent = h.createAgent();
     h.say(agent, '[tool 300] [drop] first');
@@ -755,12 +761,13 @@ describe('Stop with no step to interrupt', () => {
     await pause(500);
     expect(h.starts()).toHaveLength(1);
     expect(h.status(agent)).toBe('idle');
-    expect(deliveryStates(h, agent)).toEqual(['sent', 'pending']);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'dropped']);
+    expect(notes(h, agent)).toEqual(['Stopped. 1 Message it had not read yet was not delivered. Send it again if you still want it.']);
 
     h.say(agent, 'welcome back');
-    await until(() => h.replies(agent).length === 3 && h.status(agent) === 'idle', 'both answers');
-    expect(h.replies(agent).slice(1)).toEqual(['ok: lost in the middle', 'ok: welcome back']);
-    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent', 'sent']);
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'the answer');
+    expect(h.replies(agent).slice(1)).toEqual(['ok: welcome back']);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'dropped', 'sent']);
     expect(h.starts()).toHaveLength(2);
   });
 
@@ -1008,6 +1015,263 @@ describe('Deliveries from elsewhere on the Board', () => {
 
     expect(h.replies(agent)).toEqual(['ok: /grill-with-docs build me a thing']);
     expect(h.stdin().some((entry) => entry.line?.includes('[Janko]'))).toBe(false);
+  });
+});
+
+describe('the status follows from the facts', () => {
+  const wakeText = 'background task finished';
+  const slowStart = path.join(import.meta.dirname, '..', 'slow-start-claude.mjs');
+
+  it('Stop with a step in flight and a background task running kills the process and goes Idle', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[bg 30000] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+    h.say(agent, '[tool 30000] a long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool' && m.body.name === 'Bash'), 'the step');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.stop(agent.id);
+    await until(() => h.status(agent) === 'idle' && !isAlive(pid), 'Idle and the process gone');
+    await pause(500);
+
+    expect(notes(h, agent)).toEqual(['Stopped. Its background tasks were stopped too.']);
+    expect(h.board.getAgent(agent.id)?.backgroundTasks).toBe(0);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('Stop with a step in flight and a follow-up written kills the process and drops the follow-up', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 30000] a long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the step');
+    h.say(agent, 'follow-up');
+    await until(() => h.stdin().length === 2, 'the follow-up to be written');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.stop(agent.id);
+    await until(() => h.status(agent) === 'idle' && !isAlive(pid), 'Idle and the process gone');
+    await pause(500);
+
+    // An interrupt would have let claude run the follow-up as a turn of its own.
+    expect(h.replies(agent)).toEqual([]);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'dropped']);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('Stop during start-up drops the brief, goes Idle, and does not start again', async () => {
+    const h = setup({
+      claude: { command: process.execPath, prefixArgs: [slowStart] },
+      env: { SLOW_START_MS: '1500' },
+    });
+    const agent = h.createAgent();
+    h.say(agent, 'do the wrong thing');
+    await until(() => h.status(agent) === 'working', 'Working while the process starts');
+
+    h.engine.stop(agent.id);
+    expect(h.status(agent)).toBe('idle');
+    await pause(2500);
+
+    expect(notes(h, agent)).toEqual(['Stopped. 1 Message it had not read yet was not delivered. Send it again if you still want it.']);
+    expect(deliveryStates(h, agent)).toEqual(['dropped']);
+    expect(h.starts()).toHaveLength(0);
+    expect(h.replies(agent)).toEqual([]);
+    expect(h.status(agent)).toBe('idle');
+  });
+
+  it('Stop that interrupts a lone step keeps the same process, and a second Stop does nothing', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 30000] a long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the step');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.stop(agent.id);
+    h.engine.stop(agent.id);
+    await until(() => h.status(agent) === 'idle', 'Idle');
+    h.engine.stop(agent.id);
+    await pause(300);
+
+    expect(isAlive(pid)).toBe(true);
+    expect(notes(h, agent)).toEqual([]);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('writes a Delivery at once while a background task runs, and the status does not flicker', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    const statuses = watchStatuses(h, agent);
+    h.say(agent, '[bg 1500] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+
+    h.say(agent, 'are you there');
+    await until(() => h.replies(agent).includes('ok: are you there'), 'the answer');
+    await until(() => h.replies(agent).includes(wakeText) && h.status(agent) === 'idle', 'the wake turn and Idle');
+
+    expect(statuses).toEqual(['working', 'idle']);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('writes the next Message at once to the current process after a model change while a subagent runs, and recycles at Idle', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[bg 2500] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.board.setAgentChoice(agent.id, { model: 'new-model' });
+    h.say(agent, 'next');
+    await until(() => h.replies(agent).includes('ok: next'), 'the answer from the current process');
+    expect(h.starts()).toHaveLength(1);
+    expect(isAlive(pid)).toBe(true);
+    expect(h.board.getAgent(agent.id)?.backgroundTasks).toBe(1);
+
+    // The wake turn is answered before the process is replaced.
+    await until(() => !isAlive(pid), 'the recycle at the next Idle');
+    expect(h.replies(agent)).toContain(wakeText);
+    expect(h.status(agent)).toBe('idle');
+
+    h.say(agent, 'again');
+    await until(() => h.replies(agent).includes('ok: again'), 'the answer from the new process');
+    expect(flagValue(h.starts()[1]?.argv, '--model')).toBe('new-model');
+  });
+
+  it('does not lose claude\'s own wake turn when the model changes during a later step', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[bg 800] [wake-delay 1000] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+    h.say(agent, '[tool 1500] work');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool' && m.body.name === 'Bash'), 'the step');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.board.setAgentChoice(agent.id, { model: 'new-model' });
+    await until(() => !isAlive(pid), 'the recycle');
+
+    expect(h.replies(agent)).toContain(wakeText);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('stays Working through the wake when the list empties during a later step, and goes Idle once at the end', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    const statuses = watchStatuses(h, agent);
+    h.say(agent, '[bg 800] [wake-delay 250] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+
+    h.say(agent, '[tool 1500] work');
+    await until(() => h.replies(agent).includes(wakeText) && h.status(agent) === 'idle', 'the wake turn and Idle');
+
+    expect(statuses).toEqual(['working', 'idle']);
+  });
+
+  it('writes a Delivery that arrives while a wake is expected, and answers it and the wake before going Idle', async () => {
+    const h = setup({ redeliverMs: 5000 });
+    const agent = h.createAgent();
+    const statuses = watchStatuses(h, agent);
+    h.say(agent, '[bg 300] [wake-delay 1500] launch a subagent');
+    await until(() => h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+    await until(() => h.board.getAgent(agent.id)?.backgroundTasks === 0, 'the subagent to finish');
+    expect(h.status(agent)).toBe('working');
+
+    h.say(agent, 'during the wait');
+    await until(() => h.replies(agent).includes('ok: during the wait') && h.replies(agent).includes(wakeText) && h.status(agent) === 'idle', 'both turns and Idle');
+
+    expect(statuses).toEqual(['working', 'idle']);
+    expect(h.starts()).toHaveLength(1);
+  });
+
+  it('goes Idle after redeliverMs when the wake turn never comes', async () => {
+    const h = setup({ redeliverMs: 400 });
+    const agent = h.createAgent();
+    h.say(agent, '[bg 300] [wake-delay 60000] launch a subagent');
+    await until(() => h.board.getAgent(agent.id)?.backgroundTasks === 0 && h.replies(agent).length === 1, 'the subagent to finish');
+    const finished = Date.now();
+    expect(h.status(agent)).toBe('working');
+
+    await until(() => h.status(agent) === 'idle', 'Idle after the wait');
+    expect(Date.now() - finished).toBeGreaterThanOrEqual(300);
+    expect(h.replies(agent)).toEqual(['ok: [bg 300] [wake-delay 60000] launch a subagent']);
+  });
+
+  it('writes a Message sent right after Stop to a new process at once, without waiting for the subagent that Stop killed', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[bg 5000] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+    h.say(agent, '[tool 30000] a long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool' && m.body.name === 'Bash'), 'the step');
+
+    const stoppedAt = Date.now();
+    h.engine.stop(agent.id);
+    h.say(agent, 'after stop');
+    await until(() => h.replies(agent).includes('ok: after stop'), 'the answer');
+
+    expect(Date.now() - stoppedAt).toBeLessThan(4000);
+    expect(h.starts()).toHaveLength(2);
+    expect(h.stdin().some((entry) => entry.pid === h.starts()[1]?.pid && entry.line?.includes('after stop'))).toBe(true);
+  });
+
+  it('does not run a dropped Message when Janko quits and starts again on the same Board', async () => {
+    const h = setup({ redeliverMs: 5000 });
+    const agent = h.createAgent();
+    h.say(agent, '[tool 300] [drop] first');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the tool call');
+    h.say(agent, 'lost in the middle');
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'working', 'the second Message to be unread');
+    h.engine.stop(agent.id);
+    await until(() => h.status(agent) === 'idle' && !isAlive((h.starts()[0] as LogEntry).pid), 'Idle and the process gone');
+    await h.engine.shutdown();
+
+    const again = new AgentEngine({
+      board: h.board,
+      dataDir: h.dataDir,
+      claude: { command: process.execPath, prefixArgs: [fakeClaude] },
+      mcp: { command: process.execPath, args: ['mcp.cjs'] },
+      baseEnv: { ...process.env, FAKE_CLAUDE_LOG: path.join(h.dataDir, 'fake-claude.log') },
+      redeliverMs: 5000,
+    });
+    toClean.push(() => again.shutdown());
+    again.start('http://127.0.0.1:4317');
+    await pause(1000);
+
+    expect(h.starts()).toHaveLength(1);
+    expect(h.replies(agent)).toHaveLength(1);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'dropped']);
+  });
+
+  it('goes Idle after the last reply when claude runs its wake turn before the turn that reads a Message', async () => {
+    const h = setup({ redeliverMs: 5000 });
+    const agent = h.createAgent();
+    h.say(agent, '[bg 600] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+    h.say(agent, '[tool 1500] [solo] work');
+    await until(() => h.board.getAgent(agent.id)?.backgroundTasks === 0, 'the subagent to finish during the step');
+    h.say(agent, 'next');
+
+    await until(() => h.replies(agent).includes('ok: next'), 'the answer', 15_000);
+    await until(() => h.status(agent) === 'idle', 'Idle soon after the last reply, not after redeliverMs', 1500);
+    expect(h.replies(agent)).toContain(wakeText);
+  });
+
+  it('does not let the echo of a re-sent Message mark the next Delivery sent', async () => {
+    const h = setup({ redeliverMs: 400 });
+    const agent = h.createAgent();
+    h.say(agent, '[tool 300] [solo] first');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the step');
+    h.say(agent, '[tool 1500] second');
+    // claude starts its next turn late, so the second Message is written again.
+    await until(() => h.stdin().filter((e) => e.line?.includes('second')).length === 2, 'the second Message written twice', 5000);
+    h.say(agent, 'third');
+    await until(() => h.stdin().some((e) => e.line?.includes('"third"')), 'the third Message written');
+
+    // Both copies of "second" have been read by now, the third has not.
+    await until(() => h.replies(agent).filter((r) => r.includes('second')).length === 1, 'the first copy answered', 15_000);
+    await pause(300);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent', 'pending']);
+
+    await until(() => h.replies(agent).includes('ok: third') && h.status(agent) === 'idle', 'the third answered', 15_000);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent', 'sent']);
   });
 });
 
