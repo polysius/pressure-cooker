@@ -30,7 +30,9 @@ The first launch creates three Channels: `#general`, `#grill-me` with the Starte
 
 ### Coming from Janko
 
-Pressure Cooker was called Janko until version 1.1.1. The Board's data folder moved with the name, so 1.1.1 opens a new, empty Board. The old Board stays in `%APPDATA%\janko`, and you can delete that folder once you no longer need it. Run `npm run shortcut` again for a shortcut with the new name. The old Janko shortcut still opens the app, so you can delete it too.
+Pressure Cooker was called Janko until version 1.1.1. Close Janko before you build or start 1.1.1. The two use different data folders, so they don't see each other. A running Janko keeps port 4317, and the new app then stops with a port error. A build also replaces the MCP server that Janko's Agents start.
+
+The Board's data folder moved with the name, so 1.1.1 opens a new, empty Board. The old Board stays in `%APPDATA%\janko`, and you can delete that folder once you no longer need it. Run `npm run shortcut` again for a shortcut with the new name. The old Janko shortcut still opens the app, so you can delete it too. A `JANKO_` environment variable you set yourself is now ignored, so set it again under its `PRESSURE_COOKER_` name from the table in Settings.
 
 ## Start an agent
 
