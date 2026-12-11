@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog } from 'electron';
 import path from 'node:path';
 import { openBoard } from '../core/board';
+import { AgentEngine } from '../engine/engine';
 import { startServer, type RunningServer } from '../server/server';
 
 // Test runs point JANKO_DATA_DIR at a scratch folder so they never touch the real Board.
@@ -16,13 +17,34 @@ function createWindow(url: string): void {
 }
 
 async function start(): Promise<RunningServer> {
-  const board = openBoard(path.join(app.getPath('userData'), 'board.sqlite'));
+  const dataDir = app.getPath('userData');
+  const board = openBoard(path.join(dataDir, 'board.sqlite'));
+  const engine = new AgentEngine({
+    board,
+    dataDir,
+    // `claude` is looked up on PATH. JANKO_CLAUDE_COMMAND points at another build of it.
+    claude: { command: process.env.JANKO_CLAUDE_COMMAND ?? 'claude', prefixArgs: [] },
+    // Electron runs the MCP script as plain Node when ELECTRON_RUN_AS_NODE is set, so no separate Node is needed.
+    mcp: { command: process.execPath, args: [path.join(__dirname, 'mcp.cjs')], env: { ELECTRON_RUN_AS_NODE: '1' } },
+  });
+
   // JANKO_PORT=0 lets the smoke test pick a free port without clashing with a running Janko.
   const port = process.env.JANKO_PORT === undefined ? DEFAULT_PORT : Number(process.env.JANKO_PORT);
-  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui') });
-  app.on('will-quit', () => {
-    void server.close();
-    board.close();
+  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine });
+  engine.start(server.url);
+
+  // Electron does not wait for async work on quit, so hold the quit until the Agents' processes are gone.
+  let cleanedUp = false;
+  app.on('will-quit', (event) => {
+    if (cleanedUp) return;
+    event.preventDefault();
+    void (async () => {
+      await engine.shutdown();
+      await server.close();
+      board.close();
+      cleanedUp = true;
+      app.quit();
+    })();
   });
   return server;
 }

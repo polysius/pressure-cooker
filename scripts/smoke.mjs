@@ -5,6 +5,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import electronPath from 'electron';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-smoke-'));
@@ -42,9 +44,36 @@ async function checkApi() {
     if (health.ok !== true) return `/api/health returned ${JSON.stringify(health)}`;
     const state = await (await fetch(`${url}/api/state`)).json();
     if (!Array.isArray(state.channels)) return '/api/state has no channels list';
-    return null;
+    return await checkMcpBundle(url);
   } catch (error) {
     return `API request failed: ${error}`;
+  }
+}
+
+// The built MCP bundle, started with plain node the way Claude Code starts it, lists the channels as a Guest.
+async function checkMcpBundle(url) {
+  const channelName = 'smoke-channel';
+  await fetch(`${url}/api/channels`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: channelName }),
+  });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['dist/mcp.cjs'],
+    env: { ...env, JANKO_URL: url, JANKO_GUEST_NAME: 'smoke-guest' },
+  });
+  const client = new Client({ name: 'smoke', version: '1.0.0' });
+  try {
+    await client.connect(transport);
+    const result = await client.callTool({ name: 'list_channels', arguments: {} });
+    const text = result.content.map((part) => part.text).join('\n');
+    console.log(`mcp list_channels: ${text}`);
+    return result.isError || !text.includes(`#${channelName}`) ? `dist/mcp.cjs did not list #${channelName}: ${text}` : null;
+  } catch (error) {
+    return `dist/mcp.cjs failed: ${error}`;
+  } finally {
+    await client.close().catch(() => {});
   }
 }
 
