@@ -93,11 +93,18 @@ describe('parsing real claude output', () => {
     const outputs = outputsOf('background-subagent');
     expect(outputs.map((o) => (o.kind === 'background-tasks' ? `${o.kind}:${o.tasks.length}` : o.kind))).toEqual([
       'turn-started', 'message-consumed', 'tool-use', 'background-tasks:1', 'tool-result', 'text', 'turn-ended',
-      // The subagent's own steps are not output, so nothing sits between the empty list and the turn it wakes.
+      // The subagent's tool call and its result are recorded; its text is not.
+      'subagent-tool-use', 'subagent-tool-result',
       'background-tasks:0', 'turn-started', 'text', 'turn-ended',
     ]);
     const [launched] = outputs.flatMap((o) => (o.kind === 'background-tasks' ? [o.tasks] : []));
     expect(launched).toEqual([{ id: expect.stringMatching(/\S/), description: 'Run sleep 20' }]);
+    expect(outputs.filter((o) => o.kind.startsWith('subagent-'))).toEqual([
+      { kind: 'subagent-tool-use', toolUseId: expect.stringMatching(/\S/), name: 'Bash', input: { command: 'sleep 20' }, parentToolUseId: expect.stringMatching(/\S/) },
+      { kind: 'subagent-tool-result', toolUseId: expect.stringMatching(/\S/), output: '(Bash completed with no output)', isError: false },
+    ]);
+    const [use, result] = outputs.filter((o) => o.kind.startsWith('subagent-'));
+    expect(result).toMatchObject({ toolUseId: (use as { toolUseId: string }).toolUseId });
     // The turn that claude starts on its own has no echo, because nothing was written to stdin for it.
     expect(outputs.filter((o) => o.kind === 'message-consumed')).toHaveLength(1);
   });
