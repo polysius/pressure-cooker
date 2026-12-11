@@ -3,6 +3,7 @@ import type { Channel } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
 import { Dialog } from './Dialog';
+import { FolderField } from './FolderField';
 import { EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
 
 interface ChannelFormProps {
@@ -48,14 +49,7 @@ export function ChannelForm({ channel, onClose }: ChannelFormProps) {
           Name
           <input value={name} onChange={(event) => setName(event.target.value)} autoFocus required />
         </label>
-        <label>
-          Project folder
-          <input
-            value={projectFolder}
-            onChange={(event) => setProjectFolder(event.target.value)}
-            placeholder="C:\Users\you\Desktop\my-project"
-          />
-        </label>
+        <FolderField label="Project folder" value={projectFolder} onChange={setProjectFolder} placeholder="C:\Users\you\Desktop\my-project" />
         <label>
           Starter command
           <input
