@@ -171,6 +171,15 @@ describe('matching an echo to the Message it reads', () => {
     expect(echoMatches(written, echo)).toBe(true);
   });
 
+  test('a command whose arguments span several lines, with blank lines, indents and escapes, matches its markup echo', () => {
+    const written = '/pstack:poteto-mode Build it.\n\nDocs:\n  - docs/a.md\n- a < b & "c"\n';
+    const echo = (args: string) => `<command-message>pstack:poteto-mode</command-message>\n<command-name>/pstack:poteto-mode</command-name>\n<command-args>${args}</command-args>`;
+    expect(echoMatches(written, echo('Build it.\n\nDocs:\n  - docs/a.md\n- a &lt; b &amp; &quot;c&quot;'))).toBe(true);
+    // The markup may be re-wrapped or use CRLF, since a line break and a space are the same to the match.
+    expect(echoMatches(written, echo('Build it.\r\nDocs:\r\n- docs/a.md\r\n- a &lt; b &amp; &quot;c&quot;'))).toBe(true);
+    expect(echoMatches(written, echo('Build it.\n\nDocs:\n- docs/b.md\n- a &lt; b &amp; &quot;c&quot;'))).toBe(false);
+  });
+
   test('plain and multi-line text match as written, as the recordings show', () => {
     const header = '[Pressure Cooker] Agent ada wrote in Task "Fix it" (thread th_1, #build):\n\nPlease say ACK.';
     expect(echoMatches(header, header)).toBe(true);
