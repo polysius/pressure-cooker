@@ -8,7 +8,8 @@ import path from 'node:path';
 import electronPath from 'electron';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-smoke-'));
-const env = { ...process.env, JANKO_DATA_DIR: dataDir };
+// Port 0 picks a free port, so the smoke run never clashes with a Janko the Owner has open.
+const env = { ...process.env, JANKO_DATA_DIR: dataDir, JANKO_PORT: '0' };
 // Inside another Electron app (such as the Claude desktop app) this would make Electron act as plain Node.
 delete env.ELECTRON_RUN_AS_NODE;
 
@@ -29,9 +30,23 @@ child.stdout.on('data', (chunk) => {
       // Electron and Chromium print plain-text lines too.
     }
   }
-  if (seen.has('janko.ready')) finish(null);
+  if (seen.has('janko.ready')) void checkApi().then(finish);
 });
 child.on('exit', (code) => finish(`Electron exited early with code ${code}`));
+
+// The Board opened and the API answers: health is up and the state has the Board's collections.
+async function checkApi() {
+  const { url } = seen.get('janko.ready');
+  try {
+    const health = await (await fetch(`${url}/api/health`)).json();
+    if (health.ok !== true) return `/api/health returned ${JSON.stringify(health)}`;
+    const state = await (await fetch(`${url}/api/state`)).json();
+    if (!Array.isArray(state.channels)) return '/api/state has no channels list';
+    return null;
+  } catch (error) {
+    return `API request failed: ${error}`;
+  }
+}
 
 let finished = false;
 async function finish(failure) {
@@ -48,10 +63,6 @@ async function finish(failure) {
   fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   if (failure) {
     console.error(`SMOKE FAILED: ${failure}`);
-    process.exit(1);
-  }
-  if (!seen.get('janko.sqlite')?.version) {
-    console.error('SMOKE FAILED: node:sqlite did not report a version');
     process.exit(1);
   }
   console.log('SMOKE OK');

@@ -1,28 +1,36 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { openBoard } from '../core/board';
+import { startServer, type RunningServer } from '../server/server';
 
 // Test runs point JANKO_DATA_DIR at a scratch folder so they never touch the real Board.
 // It has to be applied before anything reads the userData path.
 const dataDirOverride = process.env.JANKO_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
-function openBoardDatabase(): DatabaseSync {
-  const db = new DatabaseSync(path.join(app.getPath('userData'), 'board.sqlite'));
-  const row = db.prepare('select sqlite_version() as version').get();
-  console.log(JSON.stringify({ event: 'janko.sqlite', version: row?.version }));
-  return db;
-}
+const DEFAULT_PORT = 4317;
 
-function createWindow(): void {
+function createWindow(url: string): void {
   const window = new BrowserWindow({ width: 1280, height: 820, title: 'Janko' });
-  void window.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  void window.loadURL(url);
 }
 
-app.whenReady().then(() => {
-  openBoardDatabase();
-  createWindow();
-  console.log(JSON.stringify({ event: 'janko.ready', dataDir: app.getPath('userData') }));
+async function start(): Promise<RunningServer> {
+  const board = openBoard(path.join(app.getPath('userData'), 'board.sqlite'));
+  // JANKO_PORT=0 lets the smoke test pick a free port without clashing with a running Janko.
+  const port = process.env.JANKO_PORT === undefined ? DEFAULT_PORT : Number(process.env.JANKO_PORT);
+  const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui') });
+  app.on('will-quit', () => {
+    void server.close();
+    board.close();
+  });
+  return server;
+}
+
+app.whenReady().then(async () => {
+  const server = await start();
+  createWindow(server.url);
+  console.log(JSON.stringify({ event: 'janko.ready', url: server.url, dataDir: app.getPath('userData') }));
 });
 
 app.on('window-all-closed', () => app.quit());
