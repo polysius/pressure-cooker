@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { channelIdSchema, labelsSchema, settingsSchema, starterSchema } from '../core/codec';
 
 const nonEmpty = z.string().trim().min(1);
+const notBlank = z.string().refine((text) => text.trim().length > 0, 'must not be blank');
 
 export const createChannelBody = z
   .object({
@@ -23,13 +24,13 @@ export const updateChannelBody = z
 export const createThreadBody = z
   .object({
     channelId: channelIdSchema,
-    markdown: nonEmpty,
+    markdown: notBlank,
     title: nonEmpty.optional(),
     labels: labelsSchema.optional(),
   })
   .strict();
 
-export const postMessageBody = z.object({ markdown: nonEmpty }).strict();
+export const postMessageBody = z.object({ markdown: notBlank }).strict();
 
 export const labelsPatchBody = z.record(nonEmpty, z.string().nullable());
 

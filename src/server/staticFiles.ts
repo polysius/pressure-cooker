@@ -15,8 +15,15 @@ const contentTypes: Record<string, string> = {
 };
 
 export function serveStatic(uiDir: string, pathname: string, res: ServerResponse): void {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    res.writeHead(400, { 'content-type': 'text/plain' }).end('Malformed percent-encoding in the path');
+    return;
+  }
   const root = path.resolve(uiDir);
-  const requested = path.join(root, decodeURIComponent(pathname));
+  const requested = path.join(root, decoded);
   const insideRoot = requested === root || requested.startsWith(root + path.sep);
   const file = insideRoot && fs.existsSync(requested) && fs.statSync(requested).isFile() ? requested : path.join(root, 'index.html');
 

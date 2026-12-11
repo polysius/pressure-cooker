@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -78,13 +79,21 @@ describe('channels', () => {
   });
 
   it('answers 400 with a short JSON error for a body that is not JSON', async () => {
-    const response = await fetch(server.url + '/api/channels', { method: 'POST', body: 'not json' });
+    const response = await fetch(server.url + '/api/channels', { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'not json' });
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'Request body is not valid JSON' });
   });
 });
 
 describe('threads', () => {
+  it('keeps message markdown exactly as sent and refuses a blank one', async () => {
+    const channel = await newChannel();
+    const markdown = '    indented code\n\n';
+    const created = await call('POST', '/api/threads', { channelId: channel.id, markdown });
+    expect(created.json.messages[0].body.markdown).toBe(markdown);
+    expect((await call('POST', `/api/threads/${created.json.thread.id}/messages`, { markdown: ' \n ' })).status).toBe(400);
+  });
+
   it('creates a thread with its root message and reads it back', async () => {
     const channel = await newChannel();
     const created = await call('POST', '/api/threads', { channelId: channel.id, markdown: 'Plan the thing\nmore', labels: { kind: 'plan' } });
@@ -301,7 +310,60 @@ describe('WebSocket events', () => {
   });
 });
 
+function rawRequest(method: string, route: string, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: server.port, method, path: route, headers }, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    req.on('error', reject);
+    req.end(method === 'GET' ? undefined : '{}');
+  });
+}
+
+describe('request guard', () => {
+  it('refuses a Host that is not loopback with this port', async () => {
+    expect(await rawRequest('GET', '/api/health', { host: 'evil.example:' + server.port })).toBe(403);
+    expect(await rawRequest('GET', '/api/health', { host: '127.0.0.1:1' })).toBe(403);
+    expect(await rawRequest('GET', '/api/health', { host: `localhost:${server.port}` })).toBe(200);
+  });
+
+  it('refuses a foreign Origin and allows none or the app itself', async () => {
+    expect(await rawRequest('GET', '/api/state', { origin: 'https://evil.example' })).toBe(403);
+    expect(await rawRequest('GET', '/api/state', { origin: `http://127.0.0.1:${server.port + 1}` })).toBe(403);
+    expect(await rawRequest('GET', '/api/state', { origin: `http://127.0.0.1:${server.port}` })).toBe(200);
+    expect(await rawRequest('GET', '/api/state', { origin: `http://localhost:${server.port}` })).toBe(200);
+    expect(await rawRequest('GET', '/api/state', {})).toBe(200);
+  });
+
+  it('refuses a foreign Origin on static files too', async () => {
+    expect(await rawRequest('GET', '/', { origin: 'https://evil.example' })).toBe(403);
+  });
+
+  it('answers 415 to a write that is not application/json', async () => {
+    const channel = await newChannel();
+    const route = `/api/threads/${channel.id}/messages`;
+    expect(await rawRequest('POST', '/api/channels', { 'content-type': 'text/plain' })).toBe(415);
+    expect(await rawRequest('POST', '/api/channels', {})).toBe(415);
+    expect(await rawRequest('POST', route, { 'content-type': 'application/json; charset=utf-8' })).not.toBe(415);
+  });
+
+  it('refuses a WebSocket upgrade from a foreign Origin or Host', async () => {
+    const foreign = new WebSocket(`ws://127.0.0.1:${server.port}/api/events/ws`, { origin: 'https://evil.example' });
+    expect((await new Promise<Error>((resolve) => foreign.once('error', resolve))).message).toMatch(/403/);
+
+    const rebound = new WebSocket(`ws://127.0.0.1:${server.port}/api/events/ws`, { headers: { host: 'evil.example' } });
+    expect((await new Promise<Error>((resolve) => rebound.once('error', resolve))).message).toMatch(/403/);
+  });
+});
+
 describe('static files', () => {
+  it('answers 400 to a malformed percent-encoding instead of crashing', async () => {
+    expect(await rawRequest('GET', '/%E0%A4%A', {})).toBe(400);
+    expect(await rawRequest('GET', '/api/threads/%', {})).toBe(400);
+    expect(await rawRequest('GET', '/api/health', {})).toBe(200);
+  });
+
   it('serves files, falls back to index.html and never serves the API path as a page', async () => {
     const js = await fetch(server.url + '/app.js');
     expect(js.status).toBe(200);

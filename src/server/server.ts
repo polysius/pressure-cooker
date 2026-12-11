@@ -196,6 +196,18 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     return result.data;
   }
 
+  /** Loopback names only, which blocks cross-site requests and DNS rebinding. No Origin means a local process. */
+  function isAllowedPeer(req: http.IncomingMessage): boolean {
+    const { port } = server.address() as AddressInfo;
+    const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+    const origin = req.headers.origin;
+    return hosts.includes(req.headers.host ?? '') && (origin === undefined || hosts.some((h) => origin === `http://${h}`));
+  }
+
+  function refuse(res: http.ServerResponse, status: number, message: string): void {
+    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: message }));
+  }
+
   async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<Reply> {
     const method = req.method ?? 'GET';
     const candidates = routes.filter((r) => r.pattern.test(url.pathname));
@@ -203,8 +215,17 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     const match = candidates.find((r) => r.method === method);
     if (!match) throw new HttpError(405, `${method} is not allowed on ${url.pathname}`);
 
+    if (['POST', 'PATCH', 'PUT'].includes(method) && !/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
+      throw new HttpError(415, 'Content-Type must be application/json');
+    }
+
     const values = match.pattern.exec(url.pathname)?.slice(1) ?? [];
-    const params = Object.fromEntries(match.paramNames.map((name, i) => [name, decodeURIComponent(values[i] ?? '')]));
+    let params: Record<string, string>;
+    try {
+      params = Object.fromEntries(match.paramNames.map((name, i) => [name, decodeURIComponent(values[i] ?? '')]));
+    } catch {
+      throw new HttpError(400, 'Malformed percent-encoding in the path');
+    }
     const closed = new Promise<void>((resolve) => res.once('close', resolve));
     return match.handler({
       params,
@@ -228,6 +249,10 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
   }
 
   const server = http.createServer((req, res) => {
+    if (!isAllowedPeer(req)) {
+      refuse(res, 403, 'Host or Origin is not allowed');
+      return;
+    }
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname.startsWith('/api/')) {
       handleApi(req, res, url)
@@ -247,6 +272,11 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
   // WebSocket: every event after `since`, then each new one as it is committed.
   const sockets = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
+    if (!isAllowedPeer(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     const url = new URL(req.url ?? '/', 'http://localhost');
     const query = eventsWsQuery.safeParse(Object.fromEntries(url.searchParams));
     if (url.pathname !== '/api/events/ws' || !query.success) {

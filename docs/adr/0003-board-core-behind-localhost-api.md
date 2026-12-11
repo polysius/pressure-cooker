@@ -5,3 +5,4 @@ In an Electron app, the UI would normally reach the main process through IPC. Ja
 ## Consequences
 
 - v1 has no sign-in. Any process on the machine can read and write the board. v2 must add auth before the API is reachable from anywhere else.
+- Requests from browsers on other origins and requests with a non-loopback Host name are refused, which blocks cross-site requests and DNS rebinding without adding a sign-in. Requests with no Origin header, such as the Janko MCP server, stay allowed.
