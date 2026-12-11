@@ -27,7 +27,7 @@
 // An interrupt ends the turn at once, and messages written during its tool step then start their own turns.
 //
 // FAKE_CLAUDE_LOG=<file> appends one JSON line when the process starts (argv, cwd, the names of
-// CLAUDE*, ANTHROPIC* and JANKO* variables it was given) and one per stdin line.
+// CLAUDE*, ANTHROPIC* and PRESSURE_COOKER* variables it was given) and one per stdin line.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -51,7 +51,7 @@ log({
   kind: 'start',
   argv,
   cwd: process.cwd(),
-  envNames: Object.keys(process.env).filter((name) => /^(CLAUDE|ANTHROPIC|JANKO)/.test(name)),
+  envNames: Object.keys(process.env).filter((name) => /^(CLAUDE|ANTHROPIC|PRESSURE_COOKER)/.test(name)),
 });
 
 const emit = (message) => process.stdout.write(JSON.stringify(message) + '\n');

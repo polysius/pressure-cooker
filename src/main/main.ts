@@ -6,9 +6,9 @@ import { startServer, type RunningServer } from '../server/server';
 import { type Notification } from './notifications';
 import { watchBoard } from './notifier';
 
-// Test runs point JANKO_DATA_DIR at a scratch folder so they never touch the real Board.
+// Test runs point PRESSURE_COOKER_DATA_DIR at a scratch folder so they never touch the real Board.
 // It has to be applied before anything reads the userData path.
-const dataDirOverride = process.env.JANKO_DATA_DIR;
+const dataDirOverride = process.env.PRESSURE_COOKER_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
 // One Janko at a time: a second launch (such as the desktop shortcut) brings the first forward instead of
@@ -42,7 +42,7 @@ function showNotification(notification: Notification): void {
   const toast = new ToastNotification({ title: notification.title, body: notification.body });
   toast.on('click', () => openThread(notification.threadId));
   toast.show();
-  console.log(JSON.stringify({ event: 'janko.notification', ...notification }));
+  console.log(JSON.stringify({ event: 'pressure-cooker.notification', ...notification }));
 }
 
 /** Brings the window forward and points its URL hash at the Thread, which the UI follows. */
@@ -74,14 +74,14 @@ async function start(): Promise<RunningServer> {
   const engine = new AgentEngine({
     board,
     dataDir,
-    // `claude` is looked up on PATH. JANKO_CLAUDE_COMMAND points at another build of it.
-    claude: { command: process.env.JANKO_CLAUDE_COMMAND ?? 'claude', prefixArgs: [] },
+    // `claude` is looked up on PATH. PRESSURE_COOKER_CLAUDE_COMMAND points at another build of it.
+    claude: { command: process.env.PRESSURE_COOKER_CLAUDE_COMMAND ?? 'claude', prefixArgs: [] },
     // Electron runs the MCP script as plain Node when ELECTRON_RUN_AS_NODE is set, so no separate Node is needed.
     mcp: { command: process.execPath, args: [path.join(__dirname, 'mcp.cjs')], env: { ELECTRON_RUN_AS_NODE: '1' } },
   });
 
-  // JANKO_PORT=0 lets the smoke test pick a free port without clashing with a running Janko.
-  const port = process.env.JANKO_PORT === undefined ? DEFAULT_PORT : Number(process.env.JANKO_PORT);
+  // PRESSURE_COOKER_PORT=0 lets the smoke test pick a free port without clashing with a running Janko.
+  const port = process.env.PRESSURE_COOKER_PORT === undefined ? DEFAULT_PORT : Number(process.env.PRESSURE_COOKER_PORT);
   const server = await startServer({ board, port, uiDir: path.join(__dirname, 'ui'), agents: engine, pickFolder });
   engine.start(server.url);
   // After the engine's own start-up changes, so only what happens from here on is announced.
@@ -107,10 +107,10 @@ async function start(): Promise<RunningServer> {
 function reportStartupFailure(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  console.error(JSON.stringify({ event: 'janko.startup-failed', code, message }));
+  console.error(JSON.stringify({ event: 'pressure-cooker.startup-failed', code, message }));
   const detail =
     code === 'EADDRINUSE'
-      ? 'Another Janko may already be running on this port. Set JANKO_PORT to pick another port.'
+      ? 'Another Janko may already be running on this port. Set PRESSURE_COOKER_PORT to pick another port.'
       : message;
   dialog.showErrorBox('Janko could not start', detail);
   app.exit(1);
@@ -129,7 +129,7 @@ async function startApp(): Promise<void> {
   app.setAppUserModelId('Janko');
   const server = await start();
   createWindow(server.url);
-  console.log(JSON.stringify({ event: 'janko.ready', url: server.url, dataDir: app.getPath('userData') }));
+  console.log(JSON.stringify({ event: 'pressure-cooker.ready', url: server.url, dataDir: app.getPath('userData') }));
 }
 
 // A second instance has already asked to quit. It must not open the Board or take the port.

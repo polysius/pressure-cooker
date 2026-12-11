@@ -1,5 +1,5 @@
 node_modules/
 dist/
 *.log
-.janko-data/
+.pressure-cooker-data/
 .claude/worktrees/

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { JankoApi } from './api-client';
 
 /**
- * The name a Guest takes when JANKO_GUEST_NAME is not set. The same name is the same Guest, so the folder
+ * The name a Guest takes when PRESSURE_COOKER_GUEST_NAME is not set. The same name is the same Guest, so the folder
  * alone would make two Claude Code sessions in one folder one Guest. The random part keeps them apart.
  */
 export function defaultGuestName(cwd: string, suffix: () => string = () => randomBytes(2).toString('hex')): string {

@@ -11,14 +11,14 @@ import electronPath from 'electron';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-smoke-'));
 // Port 0 picks a free port, so the smoke run never clashes with a Janko the Owner has open.
-const env = { ...process.env, JANKO_DATA_DIR: dataDir, JANKO_PORT: '0' };
+const env = { ...process.env, PRESSURE_COOKER_DATA_DIR: dataDir, PRESSURE_COOKER_PORT: '0' };
 // Inside another Electron app (such as the Claude desktop app) this would make Electron act as plain Node.
 delete env.ELECTRON_RUN_AS_NODE;
 
 const child = spawn(electronPath, ['.'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
 const seen = new Map();
 
-const timeout = setTimeout(() => finish('timed out waiting for janko.ready'), 30_000);
+const timeout = setTimeout(() => finish('timed out waiting for pressure-cooker.ready'), 30_000);
 
 child.stdout.setEncoding('utf8');
 child.stdout.on('data', (chunk) => {
@@ -32,13 +32,13 @@ child.stdout.on('data', (chunk) => {
       // Electron and Chromium print plain-text lines too.
     }
   }
-  if (seen.has('janko.ready')) void checkApi().then(finish);
+  if (seen.has('pressure-cooker.ready')) void checkApi().then(finish);
 });
 child.on('exit', (code) => finish(`Electron exited early with code ${code}`));
 
 // The Board opened and the API answers: health is up and the state has the Board's collections.
 async function checkApi() {
-  const { url } = seen.get('janko.ready');
+  const { url } = seen.get('pressure-cooker.ready');
   try {
     const health = await (await fetch(`${url}/api/health`)).json();
     if (health.ok !== true) return `/api/health returned ${JSON.stringify(health)}`;
@@ -61,7 +61,7 @@ async function checkMcpBundle(url) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ['dist/mcp.cjs'],
-    env: { ...env, JANKO_URL: url, JANKO_GUEST_NAME: 'smoke-guest' },
+    env: { ...env, PRESSURE_COOKER_URL: url, PRESSURE_COOKER_GUEST_NAME: 'smoke-guest' },
   });
   const client = new Client({ name: 'smoke', version: '1.0.0' });
   try {

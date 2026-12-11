@@ -364,7 +364,7 @@ export class AgentRunner {
           type: 'stdio',
           command: mcp.command,
           args: mcp.args,
-          env: { ...mcp.env, JANKO_URL: jankoUrl, JANKO_AGENT_ID: agent.id },
+          env: { ...mcp.env, PRESSURE_COOKER_URL: jankoUrl, PRESSURE_COOKER_AGENT_ID: agent.id },
         },
       },
     };
@@ -581,7 +581,7 @@ export class AgentRunner {
     if (entries.length === 0) return;
     this.board.markDeliveriesSent(this.agentId, entries.map((entry) => entry.messageId));
     for (const entry of entries) {
-      console.error(JSON.stringify({ event: 'janko.echo-unmatched', agentId: this.agentId, messageId: entry.messageId }));
+      console.error(JSON.stringify({ event: 'pressure-cooker.echo-unmatched', agentId: this.agentId, messageId: entry.messageId }));
     }
   }
 
@@ -688,7 +688,7 @@ export class AgentRunner {
     }
     // Node cannot start a Windows .cmd shim directly, and that is how npm installs `claude`.
     const hint = /EINVAL|ENOENT/.test(info.startError)
-      ? ' Make sure `claude` is installed and on PATH. On Windows, set JANKO_CLAUDE_COMMAND to the full path of `claude.exe`.'
+      ? ' Make sure `claude` is installed and on PATH. On Windows, set PRESSURE_COOKER_CLAUDE_COMMAND to the full path of `claude.exe`.'
       : '';
     return `Janko could not start \`claude\` (${info.startError}).${hint}`;
   }

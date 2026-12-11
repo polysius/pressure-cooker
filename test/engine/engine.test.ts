@@ -214,8 +214,8 @@ describe('starting an Agent', () => {
     expect(flagValue(start?.argv, '--permission-mode')).toBe('bypassPermissions');
     expect(start?.argv).not.toContain('--resume');
     expect(start?.argv).not.toContain('--model');
-    // Only the Owner's CLAUDE_CONFIG_DIR gets through. JANKO names would come from the machine running the tests.
-    expect(start?.envNames?.filter((name) => !name.startsWith('JANKO'))).toEqual(['CLAUDE_CONFIG_DIR']);
+    // Only the Owner's CLAUDE_CONFIG_DIR gets through. PRESSURE_COOKER names would come from the machine running the tests.
+    expect(start?.envNames?.filter((name) => !name.startsWith('PRESSURE_COOKER'))).toEqual(['CLAUDE_CONFIG_DIR']);
 
     const prompt = flagValue(start?.argv, '--append-system-prompt') ?? '';
     expect(prompt).toContain('ada');
@@ -225,8 +225,8 @@ describe('starting an Agent', () => {
     const mcpConfigPath = flagValue(start?.argv, '--mcp-config') ?? '';
     const mcpConfig = JSON.parse(fs.readFileSync(mcpConfigPath, 'utf8'));
     expect(mcpConfig.mcpServers.janko.env).toMatchObject({
-      JANKO_AGENT_ID: agent.id,
-      JANKO_URL: 'http://127.0.0.1:4317',
+      PRESSURE_COOKER_AGENT_ID: agent.id,
+      PRESSURE_COOKER_URL: 'http://127.0.0.1:4317',
       SOMETHING_FOR_MCP: '1',
     });
 
@@ -353,7 +353,7 @@ describe('Deliveries are acknowledged by claude, not by the write', () => {
     await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the start failure note');
 
     expect(notes(h, agent)[0]).toContain('Janko could not start `claude`');
-    expect(notes(h, agent)[0]).toContain('JANKO_CLAUDE_COMMAND');
+    expect(notes(h, agent)[0]).toContain('PRESSURE_COOKER_CLAUDE_COMMAND');
     expect(deliveryStates(h, agent)).toEqual(['pending']);
 
     claude.command = process.execPath;
@@ -945,7 +945,7 @@ describe('failures', () => {
     await until(() => notes(h, agent).length === 1 && h.status(agent) === 'idle', 'the start failure note');
 
     expect(notes(h, agent)[0]).toContain('Janko could not start `claude`');
-    expect(notes(h, agent)[0]).toContain('JANKO_CLAUDE_COMMAND');
+    expect(notes(h, agent)[0]).toContain('PRESSURE_COOKER_CLAUDE_COMMAND');
   });
 });
 

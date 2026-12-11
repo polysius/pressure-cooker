@@ -30,8 +30,8 @@ End If
 ' A second click while Janko is open must not rebuild dist/ under the running app: it would swap the files the open
 ' window serves and overwrite the build log. If the health route answers, skip the build and start electron.exe
 ' anyway, so the single-instance lock brings the open window forward.
-port = shell.ExpandEnvironmentStrings("%JANKO_PORT%")
-If port = "%JANKO_PORT%" Or port = "" Then port = "4317"
+port = shell.ExpandEnvironmentStrings("%PRESSURE_COOKER_PORT%")
+If port = "%PRESSURE_COOKER_PORT%" Or port = "" Then port = "4317"
 If Not JankoIsRunning(port) Then
   BuildJanko
 End If
