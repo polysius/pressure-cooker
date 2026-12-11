@@ -201,7 +201,7 @@ export class AgentRunner {
     this.stopProcess(phase);
     this.board.setAgentBackgroundTasks(agent.id, 0);
     this.setStatus('idle');
-    this.postNote(agent, hadBackgroundTasks ? 'Stopped. The background subagents were stopped too.' : 'Stopped.');
+    this.postNote(agent, hadBackgroundTasks ? 'Stopped. Its background tasks were stopped too.' : 'Stopped.');
   }
 
   /** End: kills the process, marks the Agent Ended and releases its Claims. */

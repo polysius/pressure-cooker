@@ -700,7 +700,7 @@ describe('background subagents', () => {
 });
 
 describe('Stop with no step to interrupt', () => {
-  const stoppedNote = 'Stopped. The background subagents were stopped too.';
+  const stoppedNote = 'Stopped. Its background tasks were stopped too.';
 
   it('kills the process and its background subagents after the turn ended, goes Idle, and the next Message resumes the session', async () => {
     const h = setup();
