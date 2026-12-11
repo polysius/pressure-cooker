@@ -621,6 +621,15 @@ describe('End and waking', () => {
     expect(prompt).toContain('poteto-mode');
   });
 
+  it('tells an Agent to grill with its own skills and to propose Owner-only skills in a Run card', () => {
+    const h = setup({ start: false });
+    const agent = h.createAgent();
+    const prompt = buildSystemPrompt(agent, h.board.getThread(agent.threadId)!, h.channel, h.board.getSettings());
+    expect(prompt).toContain('`grilling` and `domain-modeling` skills');
+    expect(prompt).toContain('`post_run_card`');
+    expect(prompt).toContain('Never try to start such a skill yourself');
+  });
+
   it('stops the process after the idle timeout and resumes the same session on the next Message', async () => {
     const h = setup({ idleTimeoutMs: 300 });
     const agent = await startAndAnswer(h, 'hello');
@@ -1622,5 +1631,70 @@ describe('a Fresh session', () => {
     await until(() => h.replies(agent).length === 1, 'the new Agent to answer');
     expect(h.replies(agent)).toEqual(['ok: back again']);
     expect(h.status(old)).toBe('ended');
+  });
+});
+
+describe('running a Run card', () => {
+  const brief = 'Build it from the grilling.\n\nDocs:\n- docs/a.md\n- docs/b.md';
+  const command = `/pstack:poteto-mode ${brief}`;
+
+  /** The text of each stdin message a process was given, by process id. */
+  function written(h: Harness, pid: number): string[] {
+    return h
+      .stdin()
+      .filter((entry) => entry.pid === pid)
+      .map((entry) => (JSON.parse(entry.line ?? '{}') as { message?: { content?: string } }).message?.content ?? '');
+  }
+
+  it('with the Fresh session switch on, ends the old process and gives the new Agent the command and brief as its first line, once', async () => {
+    const h = setup({ redeliverMs: 300 });
+    const old = await startAndAnswer(h, 'let us grill');
+    const [{ pid: oldPid }] = h.starts() as [LogEntry];
+    const card = h.board.postRunCard({ agentId: old.id, command: '/pstack:poteto-mode', brief, freshSession: true });
+
+    // What the route does: end the process through the engine, then write the Board in one step.
+    h.engine.end(old.id);
+    const { message } = h.board.runRunCard(card.id);
+    const next = (h.board.getThread(old.threadId) as { agentId: Agent['id'] }).agentId;
+    await until(() => h.board.getAgent(next)?.status === 'idle' && h.starts().length === 2, 'the new Agent to answer');
+    await until(() => h.board.listDeliveries(next).every((d) => d.state === 'sent'), 'the Delivery to be marked sent');
+    // Past the redeliver window: a multi-line echo that matched nothing would have been written again by now.
+    await pause(900);
+
+    expect(isAlive(oldPid)).toBe(false);
+    const newPid = h.starts()[1]!.pid;
+    expect(newPid).not.toBe(oldPid);
+    expect(written(h, newPid)).toEqual([command]);
+    expect(h.board.listDeliveries(next).map((d) => [d.messageId, d.state])).toEqual([[message.id, 'sent']]);
+    expect(h.board.getAgent(old.id)?.status).toBe('ended');
+    expect(written(h, oldPid)).toEqual(['let us grill']);
+  });
+
+  it('with the switch off, writes the command and brief to the process that is already going, once', async () => {
+    const h = setup({ redeliverMs: 300 });
+    const agent = await startAndAnswer(h, 'let us grill');
+    const [{ pid }] = h.starts() as [LogEntry];
+    const card = h.board.postRunCard({ agentId: agent.id, command: '/pstack:poteto-mode', brief, freshSession: false });
+
+    const { message } = h.board.runRunCard(card.id);
+    await until(() => h.replies(agent).length === 2 && h.status(agent) === 'idle', 'the second answer');
+    await pause(900);
+
+    expect(h.starts()).toHaveLength(1);
+    expect(written(h, pid)).toEqual(['let us grill', command]);
+    expect(h.replies(agent)[1]).toBe(`ok: ${command}`);
+    expect(h.board.listDeliveries(agent.id).find((d) => d.messageId === message.id)?.state).toBe('sent');
+    expect(isAlive(pid)).toBe(true);
+  });
+
+  it('marks a slash command whose arguments span several lines sent from its echo, with no re-send', async () => {
+    const h = setup({ redeliverMs: 300 });
+    const agent = h.createAgent();
+    h.say(agent, '/pstack:poteto-mode first line\n\nsecond line\r\nthird <b> & "line"');
+    await until(() => h.status(agent) === 'idle' && h.replies(agent).length === 1, 'the reply and Idle');
+    await pause(900);
+
+    expect(deliveryStates(h, agent)).toEqual(['sent']);
+    expect(h.stdin()).toHaveLength(1);
   });
 });
