@@ -12,6 +12,8 @@ import { agentOfThread } from '../board/state';
 export function RunCardView({ message, body }: { message: Message; body: RunCardBody }) {
   const { state, dispatch } = useBoard();
   const [draft, setDraft] = useState(body.brief);
+  // Held here as well as saved, so a Run clicked before the save comes back still runs what the Owner chose.
+  const [freshSession, setFreshSession] = useState(body.freshSession);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -28,7 +30,7 @@ export function RunCardView({ message, body }: { message: Message; body: RunCard
 
   const thread = state.threads[message.threadId];
   const agent = thread ? agentOfThread(thread, state.agents) : undefined;
-  const disabledTitle = runDisabledTitle(body.freshSession, agent);
+  const disabledTitle = runDisabledTitle(freshSession, agent);
 
   /** Runs one call, shows its error inside the card, and says whether it worked. */
   const attempt = async (call: () => Promise<void>): Promise<boolean> => {
@@ -46,14 +48,15 @@ export function RunCardView({ message, body }: { message: Message; body: RunCard
     if (briefChanged(body.brief, draft)) void attempt(() => api.editRunCard(message.id, { brief: draft }).then(() => undefined));
   };
 
-  const saveFreshSession = (freshSession: boolean) => {
-    void attempt(() => api.editRunCard(message.id, { freshSession }).then(() => undefined));
+  const saveFreshSession = (next: boolean) => {
+    setFreshSession(next);
+    void attempt(() => api.editRunCard(message.id, { freshSession: next }).then(() => undefined));
   };
 
   const run = async () => {
     setBusy(true);
     await attempt(async () => {
-      const posted = await api.runRunCard(message.id, { brief: draft, freshSession: body.freshSession });
+      const posted = await api.runRunCard(message.id, { brief: draft, freshSession });
       dispatch({ type: 'adopt', event: { type: 'message', message: posted } });
     });
     setBusy(false);
@@ -77,7 +80,7 @@ export function RunCardView({ message, body }: { message: Message; body: RunCard
         onBlur={saveBrief}
       />
       <label className="run-card-switch">
-        <input type="checkbox" checked={body.freshSession} onChange={(event) => saveFreshSession(event.target.checked)} />
+        <input type="checkbox" checked={freshSession} onChange={(event) => saveFreshSession(event.target.checked)} />
         Start the build in a Fresh session
       </label>
       <div className="run-card-actions">
