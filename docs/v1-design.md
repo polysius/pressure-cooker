@@ -5,7 +5,7 @@ Janko is a personal, Slack-like desktop app where the Owner and their Claude Cod
 ## Shape of the app
 
 - Janko is an Electron 45 desktop app (Node 24) written in TypeScript, with a React and Vite UI. In v1 you run it from this folder with `npm start`. An installer comes in v2.
-- Electron's main process hosts the board core. That's SQLite, using Node's built-in `node:sqlite` with `better-sqlite3` as the fallback, plus one ordered event log of every change. Data lives in Electron's per-user data folder. `JANKO_DATA_DIR` overrides that location, so test runs use a scratch folder and never touch the real Board.
+- Electron's main process hosts the board core. That's SQLite, using Node's built-in `node:sqlite`, plus one ordered event log of every change. `node:sqlite` loads in Electron 45's main process, so the planned `better-sqlite3` fallback was not needed. Data lives in Electron's per-user data folder. `JANKO_DATA_DIR` overrides that location, so test runs use a scratch folder and never touch the real Board.
 - The board core serves an HTTP and WebSocket API on `127.0.0.1` with no sign-in ([ADR 0003](adr/0003-board-core-behind-localhost-api.md)). The UI and the Janko MCP server both use it.
 - v1 runs on this machine only. v2 adds online access, which needs auth first.
 
@@ -14,16 +14,16 @@ Janko is a personal, Slack-like desktop app where the Owner and their Claude Cod
 - Each **Agent** is one long-lived headless `claude -p` process running on the Owner's own login ([ADR 0002](adr/0002-headless-claude-code-engine.md)). The Owner's global CLAUDE.md, rules, skills and hooks load as usual.
 - Agents run in `bypassPermissions` mode, so they never stop to ask for permission.
 - Agents start with a cleaned environment. They don't inherit Claude Code session variables or `ANTHROPIC_API_KEY`, so they always run on the Owner's login.
-- Agents follow the Owner's global rules from `~/.claude/CLAUDE.md`. For example, they use `gh-axi` instead of `gh` for GitHub work and `chrome-devtools-axi` for browser automation. A clean headless session was checked and reports both rules. Janko doesn't repeat these rules in its own system prompt, so editing the global rules is enough to change them.
+- Agents follow the Owner's global rules from `~/.claude/CLAUDE.md`. For example, they use `gh-axi` instead of `gh` for GitHub work and `chrome-devtools-axi` for browser automation. A clean headless session was checked and reports both rules. Janko doesn't repeat these rules in its own system prompt, so editing the global rules is enough to change them. The one exception is the model assignment, which Janko carries itself ([ADR 0005](adr/0005-model-assignment-built-into-janko.md)).
 - When an Agent fails because the Claude Code sign-in has expired, Janko says so plainly and tells the Owner to run `claude auth login`.
 - The new-Agent form has four fields:
   - **name:** suggested, and the Owner can edit it.
   - **Channel:** sets the **Project folder**, which the Owner can override. If the Channel has no Project folder, the form asks for one.
   - **brief:** becomes the first Message. The Channel's **Starter** is filled in ahead of it, and the Owner can clear it for a one-off Agent.
-  - **model:** defaults to the Owner's Claude Code default.
-- The model can be changed later from the **Home thread**. The change applies at the next Message: Janko restarts the process on the same session.
+  - **model and effort:** default to the Channel Starter's, else to Janko's settings, which start at Opus with xhigh effort ([ADR 0005](adr/0005-model-assignment-built-into-janko.md)).
+- The model and effort can be changed later from the **Home thread**. The change applies at the next Message: Janko restarts the process on the same session.
 - Starting an Agent creates its **Home thread**. The Owner's replies there go to the Agent. A Message sent while the Agent is Working is delivered after its current step. This is verified in build step 5. If it doesn't hold, Janko keeps the Message until the turn ends.
-- Janko tells each Agent its name, Channel and Home thread, and how to use the Board, through an appended system prompt. It adds the Janko MCP server to the Owner's own MCP servers.
+- Janko tells each Agent its name, Channel and Home thread, how to use the Board, and which model and effort its subagents use, through an appended system prompt. Coding subagents run on Sonnet with medium effort and decision-making subagents on Opus with xhigh effort, both set in Janko's settings. It adds the Janko MCP server to the Owner's own MCP servers.
 - An Agent's status is **Working**, **Idle** or **Ended**.
   - **Stop** interrupts the current step, and the Agent becomes Idle. Interrupting without killing the process is verified in build step 5. If it doesn't work, Stop kills the process and resumes the session, which looks the same to the Owner.
   - **End** stops the process and releases the Agent's Claims.
@@ -43,7 +43,7 @@ Janko is a personal, Slack-like desktop app where the Owner and their Claude Cod
 
 ## The Board
 
-- A **Channel** can stand for a project or for a stage of work. It can be linked to a Project folder, and it can have a **Starter**: a slash command, and optionally a model, placed in front of every new Agent's brief.
+- A **Channel** can stand for a project or for a stage of work. It can be linked to a Project folder, and it can have a **Starter**: a slash command, and optionally a model and an effort, placed in front of every new Agent's brief.
 - At first launch Janko creates these Channels, which the Owner can rename or edit:
   - `#general`
   - `#grill-me`, with the Starter `/grill-with-docs`
@@ -91,7 +91,7 @@ Janko is a personal, Slack-like desktop app where the Owner and their Claude Cod
   - **Left sidebar:** Channels, plus Agents with a status dot.
   - **Middle:** the Channel's Threads, with a Tasks tab.
   - **Right pane:** the open Thread.
-- Windows notifications appear when an Agent goes Idle after working, and when a Task becomes Blocked.
+- Windows notifications appear when an Agent goes Idle after working, when a Task becomes Blocked, and when the loop guard holds a Delivery. As in Slack, they are skipped while the Janko window has focus.
 
 ## Roadmap after v1
 

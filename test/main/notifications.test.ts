@@ -11,7 +11,7 @@ const agent = (status: Agent['status']): Agent => ({
   channelId: 'ch_1' as ChannelId,
   homeThreadId: 'th_home' as ThreadId,
   projectFolder: 'C:\\code',
-  model: null,
+  model: null, effort: null,
   sessionId: null,
   status,
   handedOffFrom: null,
@@ -95,7 +95,7 @@ describe('watchBoard', () => {
     const board = openBoard(':memory:');
     const channel = board.createChannel({ name: 'build' });
     const shown: Notification[] = [];
-    const agent = board.createAgent({ name: 'ada', channelId: channel.id, projectFolder: 'C:\\code', model: null });
+    const agent = board.createAgent({ name: 'ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
     return { board, channel, agent, shown };
   }
 

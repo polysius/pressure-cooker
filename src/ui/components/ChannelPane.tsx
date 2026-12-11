@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Channel, Thread } from '../../core/model';
+import type { Channel, Starter, Thread } from '../../core/model';
 import { api } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
 import { authorName, channelLabel, formatTime } from '../board/names';
@@ -18,6 +18,11 @@ interface ChannelPaneProps {
 }
 
 type Tab = 'threads' | 'tasks';
+
+/** What the Starter pins down, such as " on opus at xhigh", or nothing when it leaves both to the Board. */
+function starterChoice({ model, effort }: Starter): string {
+  return `${model ? ` on ${model}` : ''}${effort ? ` at ${effort}` : ''}`;
+}
 
 export function ChannelPane({ channel, onEdit, onNewAgent, onNewTask }: ChannelPaneProps) {
   const { state, dispatch } = useBoard();
@@ -49,7 +54,7 @@ export function ChannelPane({ channel, onEdit, onNewAgent, onNewTask }: ChannelP
             {channel.starter ? (
               <>
                 <code>{channel.starter.command}</code>
-                {channel.starter.model && <span className="muted"> on {channel.starter.model}</span>}
+                <span className="muted">{starterChoice(channel.starter)}</span>
               </>
             ) : (
               <span className="muted">None</span>

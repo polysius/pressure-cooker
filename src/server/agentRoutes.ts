@@ -1,5 +1,6 @@
 // The Agent routes. Processes belong to the Agent engine, which this file reaches only through AgentControl.
 import fs from 'node:fs';
+import { resolveAgentChoice } from '../core/agent-choice';
 import { type Board, BoardError } from '../core/board';
 import { filesWrittenBy } from '../core/handoff';
 import type { Agent, AgentId, ChannelId } from '../core/model';
@@ -48,13 +49,16 @@ export function agentRoutes(board: Board, control: AgentControl): RouteSpec[] {
         }
         if (!isDirectory(projectFolder)) throw new BoardError('invalid', `Project folder does not exist: ${projectFolder}`);
 
+        const { model, effort } = resolveAgentChoice(body, channel.starter, board.getSettings());
+
         // With `startedOnTask` the Board claims the Task in the same transaction, so a Task that is not Ready,
         // or that is assigned to someone else, refuses the whole request and no Agent is created.
         const agent = board.createAgent({
           name: body.name,
           channelId: channel.id,
           projectFolder,
-          model: body.model ?? null,
+          model,
+          effort,
           startedOnTask: body.startedOnTask,
           handedOffFrom: body.handedOffFrom,
         });
@@ -96,9 +100,9 @@ export function agentRoutes(board: Board, control: AgentControl): RouteSpec[] {
       path: '/api/agents/:id',
       handler: async (ctx) => {
         const agent = requireAgent(ctx.params.id ?? '');
-        const { model } = await ctx.body(patchAgentBody);
+        const patch = await ctx.body(patchAgentBody);
         // The engine sees the change and applies it at the Agent's next Message.
-        return { status: 200, body: board.setAgentModel(agent.id, model) };
+        return { status: 200, body: board.setAgentChoice(agent.id, patch) };
       },
     },
   ];

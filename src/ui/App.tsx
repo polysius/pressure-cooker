@@ -5,13 +5,15 @@ import { ChannelForm } from './components/ChannelForm';
 import { ChannelPane } from './components/ChannelPane';
 import { NewAgentForm, type AgentPrefill } from './components/NewAgentForm';
 import { NewTaskForm } from './components/NewTaskForm';
+import { SettingsForm } from './components/SettingsForm';
 import { Sidebar } from './components/Sidebar';
 import { ThreadPane } from './components/ThreadPane';
 
 type Dialog =
   | { kind: 'channel'; editing: ChannelId | null }
   | { kind: 'agent'; channelId: ChannelId | null; prefill?: AgentPrefill }
-  | { kind: 'task' };
+  | { kind: 'task' }
+  | { kind: 'settings' };
 
 export function App() {
   return (
@@ -36,6 +38,7 @@ function Layout() {
       <Sidebar
         onNewChannel={() => setDialog({ kind: 'channel', editing: null })}
         onNewAgent={() => setDialog({ kind: 'agent', channelId: state.selectedChannelId })}
+        onSettings={() => setDialog({ kind: 'settings' })}
       />
       <main className="main">
         {!state.ready ? (
@@ -71,6 +74,7 @@ function Layout() {
         <ChannelForm channel={dialog.editing ? (state.channels[dialog.editing] ?? null) : null} onClose={close} />
       )}
       {dialog?.kind === 'agent' && <NewAgentForm initialChannelId={dialog.channelId} prefill={dialog.prefill} onClose={close} />}
+      {dialog?.kind === 'settings' && <SettingsForm onClose={close} />}
       {dialog?.kind === 'task' && channel && <NewTaskForm channel={channel} onClose={close} />}
     </div>
   );

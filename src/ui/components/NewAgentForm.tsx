@@ -1,20 +1,25 @@
 import { useState, type FormEvent } from 'react';
-import type { AgentId, Channel, ChannelId, ThreadId } from '../../core/model';
+import { defaultSettings, type AgentId, type Channel, type ChannelId, type ThreadId } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
 import { composeBrief } from '../board/briefs';
 import { channelLabel } from '../board/names';
 import { sortedChannels, type BoardState } from '../board/state';
 import { Dialog } from './Dialog';
+import { DEFAULT_EFFORT, EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
 
 interface FormValues {
   name: string;
   projectFolder: string;
   brief: string;
   model: string;
+  effort: EffortChoice;
 }
 
-/** What each field holds until the Owner types over it: the Channel's Starter and Project folder, and a fresh name. */
+/**
+ * What each field holds until the Owner types over it: the Channel's Starter and Project folder, and a fresh name.
+ * Model and effort follow the Starter, then the Board's default settings, as the server does for an Agent created without them.
+ */
 function defaultsFor(state: BoardState, channel: Channel | undefined, prefill: AgentPrefill | undefined): FormValues {
   const base = (channel?.name ?? 'agent').replace(/^#+/, '');
   const taken = new Set(Object.values(state.agents).map((agent) => agent.name));
@@ -22,11 +27,13 @@ function defaultsFor(state: BoardState, channel: Channel | undefined, prefill: A
   while (taken.has(`${base}-${number}`)) number += 1;
 
   const starter = channel?.starter;
+  const settings = state.settings ?? defaultSettings;
   return {
     name: `${base}-${number}`,
     projectFolder: prefill?.projectFolder ?? channel?.projectFolder ?? '',
     brief: composeBrief(starter, prefill?.brief ?? ''),
-    model: starter?.model ?? '',
+    model: starter?.model ?? settings.defaultModel,
+    effort: starter?.effort ?? settings.defaultEffort,
   };
 }
 
@@ -69,9 +76,10 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
     setChannelId(id);
     setValues((current) => {
       const next = { ...current };
-      for (const field of Object.keys(after) as (keyof FormValues)[]) {
+      const follow = <K extends keyof FormValues>(field: K) => {
         if (current[field] === before[field]) next[field] = after[field];
-      }
+      };
+      for (const field of Object.keys(after) as (keyof FormValues)[]) follow(field);
       return next;
     });
   };
@@ -89,7 +97,9 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
         channelId,
         projectFolder: values.projectFolder.trim() || undefined,
         brief: values.brief.trim(),
-        model: values.model.trim() || undefined,
+        // An empty field is the Owner's choice of Claude Code's default, so it goes as null, not as left out.
+        model: values.model.trim() || null,
+        effort: effortFromChoice(values.effort),
         startedOnTask: prefill?.startedOnTask,
         handedOffFrom: prefill?.handedOffFrom,
       });
@@ -145,10 +155,16 @@ export function NewAgentForm({ initialChannelId, prefill, onClose }: NewAgentFor
             <span className="hint">The Starter command is filled in ahead of your brief. Clear it for a one-off Agent.</span>
           )}
         </label>
-        <label>
-          Model
-          <input value={values.model} onChange={(event) => set('model', event.target.value)} placeholder="default" />
-        </label>
+        <div className="form-row">
+          <label>
+            Model
+            <input value={values.model} onChange={(event) => set('model', event.target.value)} placeholder="Claude Code default" />
+          </label>
+          <label>
+            Effort
+            <EffortSelect value={values.effort} onChange={(effort) => setValues((current) => ({ ...current, effort }))} />
+          </label>
+        </div>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="form-actions">
           <button type="button" onClick={onClose}>Cancel</button>

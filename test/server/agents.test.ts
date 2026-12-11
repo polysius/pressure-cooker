@@ -54,15 +54,30 @@ describe('POST /api/agents', () => {
     expect(board.pendingDeliveries(json.id)).toHaveLength(1);
   });
 
-  it("lets the request name another folder, and the model default to the Owner's", async () => {
+  it("lets the request name another folder, and the model and effort default to the Board's settings", async () => {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'janko-agents-other-'));
     try {
       const { status, json } = await call('POST', '/api/agents', { name: 'bob', channelId: channel.id, brief: 'x', projectFolder: other });
       expect(status).toBe(201);
-      expect(json).toMatchObject({ projectFolder: other, model: null });
+      expect(json).toMatchObject({ projectFolder: other, model: 'opus', effort: 'xhigh' });
     } finally {
       fs.rmSync(other, { recursive: true, force: true });
     }
+  });
+
+  it("takes the model and effort from the Channel's Starter, then from what the request sends", async () => {
+    const starred = board.createChannel({ name: 'star', projectFolder: folder, starter: { command: '/x', model: 'sonnet', effort: 'low' } });
+    const fromStarter = await call('POST', '/api/agents', { name: 'a', channelId: starred.id, brief: 'x' });
+    expect(fromStarter.json).toMatchObject({ model: 'sonnet', effort: 'low' });
+    const sent = await call('POST', '/api/agents', { name: 'b', channelId: starred.id, brief: 'x', model: null, effort: 'max' });
+    expect(sent.json).toMatchObject({ model: null, effort: 'max' });
+    expect((await call('POST', '/api/agents', { name: 'c', channelId: starred.id, brief: 'x', effort: 'huge' })).status).toBe(400);
+  });
+
+  it('follows the default settings the Owner changed', async () => {
+    board.updateSettings({ defaultModel: 'sonnet', defaultEffort: 'high' });
+    const { json } = await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'x' });
+    expect(json).toMatchObject({ model: 'sonnet', effort: 'high' });
   });
 
   it('answers 400 when there is no folder or the folder does not exist', async () => {
@@ -145,6 +160,16 @@ describe('stop, end and model', () => {
     expect((await call('PATCH', `/api/agents/${agent.id}`, { model: null })).json).toMatchObject({ model: null });
     expect((await call('PATCH', `/api/agents/${agent.id}`, { model: 5 })).status).toBe(400);
     expect((await call('PATCH', `/api/agents/${agent.id}`, { name: 'x' })).status).toBe(400);
+  });
+
+  it('changes the effort alone or with the model, and null goes back to the default', async () => {
+    const agent = await newAgent();
+    expect((await call('PATCH', `/api/agents/${agent.id}`, { effort: 'low' })).json).toMatchObject({ model: 'opus', effort: 'low' });
+    expect((await call('PATCH', `/api/agents/${agent.id}`, { model: 'sonnet', effort: 'max' })).json).toMatchObject({ model: 'sonnet', effort: 'max' });
+    expect((await call('PATCH', `/api/agents/${agent.id}`, { effort: null })).json).toMatchObject({ model: 'sonnet', effort: null });
+    expect(board.getAgent(agent.id)?.effort).toBeNull();
+    expect((await call('PATCH', `/api/agents/${agent.id}`, { effort: 'huge' })).status).toBe(400);
+    expect((await call('PATCH', `/api/agents/${agent.id}`, {})).status).toBe(400);
   });
 });
 

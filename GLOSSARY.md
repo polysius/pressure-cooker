@@ -15,7 +15,7 @@ A named place on the **Board** that holds **Threads** on one topic, project or s
 _Avoid_: Room, group, topic
 
 **Starter**:
-A slash command, and optionally a model, that a **Channel** puts in front of the brief of every new **Agent** started there.
+A slash command, and optionally a model and an effort, that a **Channel** puts in front of the brief of every new **Agent** started there.
 _Avoid_: Template, preset, recipe, default prompt
 
 **Project folder**:

@@ -49,6 +49,7 @@ create table if not exists agents (
   home_thread_id text not null,
   project_folder text not null,
   model text,
+  effort text,
   session_id text,
   status text not null check (status in ('working', 'idle', 'ended')),
   handed_off_from text,
@@ -88,3 +89,9 @@ create table if not exists events (
   json text not null
 );
 `;
+
+// Columns added after the first release. `create table if not exists` leaves an older table as it was,
+// so each one is added here when the table lacks it.
+export const addedColumns: readonly { table: string; column: string; type: string }[] = [
+  { table: 'agents', column: 'effort', type: 'text' },
+];
