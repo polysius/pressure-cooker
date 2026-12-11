@@ -4,25 +4,29 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { openBoard, type Board } from '../../src/core/board';
+import type { Board } from '../../src/core/board';
 import { defaultSettings, type LoggedEvent } from '../../src/core/model';
 import { startServer, type RunningServer } from '../../src/server/server';
+import { newAgent } from '../core/helpers';
+import { scratchBoard, type ScratchBoard } from './helpers';
 
+let scratch: ScratchBoard;
 let board: Board;
 let server: RunningServer;
 let uiDir: string;
 
 beforeEach(async () => {
-  board = openBoard(':memory:');
+  scratch = scratchBoard();
+  board = scratch.board;
   uiDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-ui-'));
   fs.writeFileSync(path.join(uiDir, 'index.html'), '<h1>Pressure Cooker</h1>');
   fs.writeFileSync(path.join(uiDir, 'app.js'), 'console.log(1)');
-  server = await startServer({ board, port: 0, uiDir });
+  server = await startServer({ board, folders: scratch.folders, port: 0, uiDir });
 });
 
 afterEach(async () => {
   await server.close();
-  board.close();
+  scratch.dispose();
   fs.rmSync(uiDir, { recursive: true, force: true });
 });
 
@@ -62,12 +66,12 @@ describe('basics', () => {
 
 describe('channels', () => {
   it('creates and updates a channel', async () => {
-    const created = await call('POST', '/api/channels', { name: 'grill-me', starter: { command: '/grill-with-docs', model: null } });
+    const created = await call('POST', '/api/channels', { name: 'grill-me' });
     expect(created.status).toBe(201);
-    expect(created.json).toMatchObject({ name: 'grill-me', projectFolder: null, starter: { command: '/grill-with-docs', model: null } });
+    expect(created.json).toMatchObject({ name: 'grill-me', folderName: 'grill-me' });
 
-    const updated = await call('PATCH', `/api/channels/${created.json.id}`, { projectFolder: 'C:\\code' });
-    expect(updated).toMatchObject({ status: 200, json: { name: 'grill-me', projectFolder: 'C:\\code' } });
+    const updated = await call('PATCH', `/api/channels/${created.json.id}`, { name: 'grilling' });
+    expect(updated).toMatchObject({ status: 200, json: { name: 'grilling', folderName: 'grill-me' } });
   });
 
   it('answers 400 for a bad body, 409 for a duplicate name and 404 for an unknown channel', async () => {
@@ -76,11 +80,6 @@ describe('channels', () => {
     await newChannel('dup');
     expect((await call('POST', '/api/channels', { name: 'dup' })).status).toBe(409);
     expect((await call('PATCH', '/api/channels/ch_missing', { name: 'x' })).status).toBe(404);
-  });
-
-  it('refuses a Starter with a blank command or a blank model', async () => {
-    expect((await call('POST', '/api/channels', { name: 'a', starter: { command: '  ', model: null } })).status).toBe(400);
-    expect((await call('POST', '/api/channels', { name: 'b', starter: { command: '/x', model: '' } })).status).toBe(400);
   });
 
   it('answers 400 with a short JSON error for a body that is not JSON', async () => {
@@ -103,7 +102,7 @@ describe('threads', () => {
     const channel = await newChannel();
     const created = await call('POST', '/api/threads', { channelId: channel.id, markdown: 'Plan the thing\nmore', labels: { kind: 'plan' } });
     expect(created.status).toBe(201);
-    expect(created.json.thread).toMatchObject({ kind: 'plain', title: 'Plan the thing', labels: { kind: 'plan' }, createdBy: { kind: 'owner' } });
+    expect(created.json.thread).toMatchObject({ kind: 'note', title: 'Plan the thing', labels: { kind: 'plan' }, createdBy: { kind: 'owner' } });
     expect(created.json.messages).toMatchObject([{ body: { kind: 'text', markdown: 'Plan the thing\nmore' } }]);
 
     const fetched = await call('GET', `/api/threads/${created.json.thread.id}`);
@@ -160,10 +159,10 @@ describe('identity', () => {
 
   it('attributes requests to an Agent or a Guest named in the header', async () => {
     const channel = await newChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
+    const agent = newAgent(board, channel.id, 'Ada');
     const guest = (await call('POST', '/api/guests', { name: 'g' })).json;
 
-    const asAgent = await call('POST', `/api/threads/${agent.homeThreadId}/messages`, { markdown: 'hi' }, { 'X-Janko-As': agent.id });
+    const asAgent = await call('POST', `/api/threads/${agent.threadId}/messages`, { markdown: 'hi' }, { 'X-Janko-As': agent.id });
     expect(asAgent.json.author).toEqual({ kind: 'agent', agentId: agent.id });
 
     const asGuest = await call('POST', '/api/threads', { channelId: channel.id, markdown: 'guest here' }, { 'X-Janko-As': guest.id });
@@ -178,8 +177,8 @@ describe('identity', () => {
 
   it('records Deliveries caused by an API post', async () => {
     const channel = await newChannel();
-    const agent = board.createAgent({ name: 'Ada', channelId: channel.id, projectFolder: '.', model: null, effort: null });
-    await call('POST', `/api/threads/${agent.homeThreadId}/messages`, { markdown: 'do it' });
+    const agent = newAgent(board, channel.id, 'Ada');
+    await call('POST', `/api/threads/${agent.threadId}/messages`, { markdown: 'do it' });
     expect(board.pendingDeliveries(agent.id)).toHaveLength(1);
   });
 });
@@ -195,8 +194,8 @@ describe('guests and settings', () => {
   });
 
   it('reads and patches settings', async () => {
-    expect(await call('GET', '/api/settings')).toEqual({ status: 200, json: defaultSettings });
-    expect(await call('PATCH', '/api/settings', { loopLimit: 3 })).toEqual({ status: 200, json: { ...defaultSettings, loopLimit: 3 } });
+    expect(await call('GET', '/api/settings')).toEqual({ status: 200, json: { ...defaultSettings, rootFolder: scratch.root } });
+    expect(await call('PATCH', '/api/settings', { loopLimit: 3 })).toEqual({ status: 200, json: { ...defaultSettings, rootFolder: scratch.root, loopLimit: 3 } });
     expect((await call('GET', '/api/settings')).json.loopLimit).toBe(3);
   });
 
@@ -208,7 +207,7 @@ describe('guests and settings', () => {
 
   it('patches the model settings', async () => {
     const patch = { defaultModel: 'sonnet', defaultEffort: 'high', codingModel: 'haiku', codingEffort: 'low' };
-    expect(await call('PATCH', '/api/settings', patch)).toEqual({ status: 200, json: { ...defaultSettings, ...patch } });
+    expect(await call('PATCH', '/api/settings', patch)).toEqual({ status: 200, json: { ...defaultSettings, rootFolder: scratch.root, ...patch } });
     expect((await call('GET', '/api/settings')).json).toMatchObject(patch);
   });
 
@@ -217,7 +216,7 @@ describe('guests and settings', () => {
     expect((await call('PATCH', '/api/settings', { codingEffort: null })).status).toBe(400);
     expect((await call('PATCH', '/api/settings', { defaultModel: '  ' })).status).toBe(400);
     expect((await call('PATCH', '/api/settings', { codingModel: 5 })).status).toBe(400);
-    expect((await call('GET', '/api/settings')).json).toEqual(defaultSettings);
+    expect((await call('GET', '/api/settings')).json).toEqual({ ...defaultSettings, rootFolder: scratch.root });
   });
 
   it('answers 400 for bad settings', async () => {
@@ -408,7 +407,7 @@ describe('static files', () => {
   });
 
   it('serves no pages without a uiDir', async () => {
-    const bare = await startServer({ board, port: 0 });
+    const bare = await startServer({ board, folders: scratch.folders, port: 0 });
     expect((await fetch(bare.url + '/')).status).toBe(404);
     await bare.close();
   });
