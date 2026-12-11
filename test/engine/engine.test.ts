@@ -1525,4 +1525,18 @@ describe('a Fresh session', () => {
     expect(h.status(old)).toBe('ended');
     expect(h.board.getThread(old.threadId)).toMatchObject({ kind: 'agent', agentId: agent.id });
   });
+
+  it('works after the Owner pressed End first, as the route ends an Agent that is already Ended', async () => {
+    const h = setup();
+    const old = await startAndAnswer(h, 'hello');
+
+    h.engine.end(old.id);
+    h.engine.end(old.id);
+    const { agent } = h.board.startFreshSession(old.threadId);
+
+    h.say(agent, 'back again');
+    await until(() => h.replies(agent).length === 1, 'the new Agent to answer');
+    expect(h.replies(agent)).toEqual(['ok: back again']);
+    expect(h.status(old)).toBe('ended');
+  });
 });

@@ -1,9 +1,10 @@
 // Which Board events notify the Owner, and that starting Pressure Cooker stays quiet.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Agent, AgentId, BoardEvent, ChannelId, ThreadId } from '../../src/core/model';
 import { notificationFor, toastText, type Notification, type NotificationContext } from '../../src/main/notifications';
 import { watchBoard } from '../../src/main/notifier';
-import { newAgent, newBoard } from '../core/helpers';
+import { newAgent } from '../core/helpers';
+import { scratchBoard } from '../server/helpers';
 
 const agent = (status: Agent['status']): Agent => ({
   id: 'ag_1' as AgentId,
@@ -78,9 +79,13 @@ describe('toastText', () => {
   });
 });
 
+const toClean: (() => void)[] = [];
+afterEach(() => toClean.splice(0).forEach((dispose) => dispose()));
+
 describe('watchBoard', () => {
   function setup() {
-    const board = newBoard();
+    const { board, dispose } = scratchBoard();
+    toClean.push(dispose);
     const channel = board.createChannel({ name: 'build' });
     const shown: Notification[] = [];
     const agent = newAgent(board, channel.id);
