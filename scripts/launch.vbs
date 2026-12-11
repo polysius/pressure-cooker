@@ -11,9 +11,19 @@ repo = fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName))
 electron = repo & "\node_modules\electron\dist\electron.exe"
 logFile = shell.ExpandEnvironmentStrings("%TEMP%") & "\janko-build.log"
 
-' Without Electron there is nothing to start, and the build would fail with a less helpful message.
-If Not fso.FileExists(electron) Then
+' Without the electron package there is nothing to start, and the build would fail with a less helpful message.
+If Not fso.FolderExists(repo & "\node_modules\electron") Then
   MsgBox "Janko is not installed yet. Run npm install in " & repo & " first.", vbExclamation, "Janko"
+  WScript.Quit 1
+End If
+
+' npm installs the package without running its install script, so the binary arrives on first use. Fetch it now, hidden.
+If Not fso.FileExists(electron) Then
+  shell.CurrentDirectory = repo
+  shell.Run "node " & quote & repo & "\node_modules\electron\install.js" & quote, 0, True
+End If
+If Not fso.FileExists(electron) Then
+  MsgBox "Janko could not download Electron. Run npm start in " & repo & " once to see why.", vbExclamation, "Janko"
   WScript.Quit 1
 End If
 
