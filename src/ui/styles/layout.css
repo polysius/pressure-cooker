@@ -413,3 +413,8 @@
   border-color: var(--border);
   background: var(--bg);
 }
+
+/* The last guard: whatever the widths work out to, the page never scrolls sideways. */
+.layout {
+  overflow: hidden;
+}
