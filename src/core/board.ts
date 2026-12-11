@@ -626,7 +626,8 @@ export class Board {
   /** Claims the oldest Ready Task that has all the given Labels and that this Agent may claim, or returns null. */
   claimNextReady(agentId: AgentId, options: { labels?: Labels | undefined } = {}): TaskThread | null {
     return this.write(() => {
-      this.requireAgent(agentId);
+      const agent = this.requireAgent(agentId);
+      if (agent.status === 'ended') throw new BoardError('forbidden', `${agent.name} is Ended and cannot Claim Tasks.`);
       const next = this.listTasks({ state: 'ready', labels: options.labels }).find(
         ({ task }) => task.assignee === null || task.assignee === agentId,
       );
@@ -686,7 +687,7 @@ export class Board {
     if (!decision.ok) throw new BoardError(decision.code, decision.message);
 
     if (command.action === 'assign') {
-      if (command.assignee !== null) this.requireAgent(command.assignee);
+      if (command.assignee !== null) this.requireClaimableAssignee(command.assignee);
       this.db.prepare('update threads set assignee = ? where id = ?').run(command.assignee, threadId);
     }
     this.saveTaskStatus(threadId, decision.status);
@@ -776,8 +777,16 @@ export class Board {
   }
 
   private requireAssignee(assignee: AgentId | null): AgentId | null {
-    if (assignee !== null) this.requireAgent(assignee);
+    if (assignee !== null) this.requireClaimableAssignee(assignee);
     return assignee;
+  }
+
+  /** Only the assignee may Claim, so an Ended assignee would leave the Task Ready with no one able to take it. */
+  private requireClaimableAssignee(id: AgentId): void {
+    const agent = this.requireAgent(id);
+    if (agent.status === 'ended') {
+      throw new BoardError('conflict', `${agent.name} is Ended and cannot Claim Tasks. Pick another Agent, or leave the Task open to anyone.`);
+    }
   }
 
   private initialStatus(dependsOn: readonly ThreadId[]): TaskStatus {
@@ -887,8 +896,21 @@ export class Board {
       const claims = this.db.prepare('select id from threads where claimed_by = ? order by rowid').all(id);
       // Janko releases only once the Agent is Ended, which the transition table checks.
       for (const claim of claims) this.applyCommand(claim.id as ThreadId, { action: 'release' }, { kind: 'janko' });
+      this.clearAssignmentsOf(agent);
       return ended;
     });
+  }
+
+  /** An Ended Agent can never Claim, so the Tasks reserved for it open up to every Agent. */
+  private clearAssignmentsOf(agent: Agent): void {
+    const assigned = this.db
+      .prepare(`select id from threads where assignee = ? and task_state not in ('completed', 'canceled') order by rowid`)
+      .all(agent.id);
+    for (const row of assigned) {
+      const id = row.id as ThreadId;
+      this.db.prepare('update threads set assignee = null where id = ?').run(id);
+      this.recordTaskChange(id, `${agent.name} was Ended, so any Agent may Claim this Task now.`);
+    }
   }
 
   private updateAgent(id: AgentId, column: 'status' | 'session_id' | 'model', value: string | null): Agent {

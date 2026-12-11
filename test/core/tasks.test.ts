@@ -488,3 +488,38 @@ it('carries Task state and Dependencies in the snapshot', () => {
   const fromSnapshot = board.snapshot().threads.find((t) => t.id === b.id);
   expect(fromSnapshot).toMatchObject({ kind: 'task', task: { status: { state: 'waiting' }, dependsOn: [a.id] } });
 });
+
+describe('an Ended Agent and the Tasks reserved for it', () => {
+  it('cannot be named as assignee, because no one could then Claim the Task', () => {
+    const { board, agent, task } = setup();
+    const ada = agent('ada');
+    board.endAgent(ada.id);
+    const t = task('fix it');
+
+    expect(refusal(() => board.setAssignee(t.id, owner, ada.id))).toMatchObject({ code: 'conflict' });
+    expect(refusal(() => task('another', { assignee: ada.id }))).toMatchObject({ code: 'conflict' });
+  });
+
+  it('frees the Tasks assigned to it when it is Ended, so another Agent can Claim them', () => {
+    const { board, agent, task } = setup();
+    const ada = agent('ada');
+    const bo = agent('bo');
+    const t = task('fix it', { assignee: ada.id });
+
+    board.endAgent(ada.id);
+
+    expect(board.getThread(t.id)).toMatchObject({ task: { assignee: null, status: { state: 'ready' } } });
+    expect(noteTexts(board, t.id)).toContain('ada was Ended, so any Agent may Claim this Task now.');
+    expect(board.claimTask(t.id, agentAuthor(bo.id)).task.status).toEqual({ state: 'claimed', claimedBy: bo.id });
+  });
+
+  it('is refused by claimNextReady whether or not a Task is Ready', () => {
+    const { board, agent, task } = setup();
+    const ada = agent('ada');
+    board.endAgent(ada.id);
+
+    expect(refusal(() => board.claimNextReady(ada.id))).toMatchObject({ code: 'forbidden' });
+    task('fix it');
+    expect(refusal(() => board.claimNextReady(ada.id))).toMatchObject({ code: 'forbidden' });
+  });
+});

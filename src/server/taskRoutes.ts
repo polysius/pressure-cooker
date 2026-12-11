@@ -124,11 +124,12 @@ export function taskRoutes(board: Board): RouteSpec[] {
         });
         // No await sits between a failed claim and the wait's subscription, so no Board event can slip between them.
         for (;;) {
+          // A client that already left would never see the Task, and the Claim would strand it.
+          if (gone) return { status: 200, body: { task: null } };
           const task = board.claimNextReady(agentId, { labels });
           const remaining = deadline - Date.now();
-          if (task || remaining <= 0 || gone) return { status: 200, body: { task } };
+          if (task || remaining <= 0) return { status: 200, body: { task } };
           await nextBoardEvent(board, remaining, ctx.closed);
-          if (gone) return { status: 200, body: { task: null } };
         }
       },
     },
