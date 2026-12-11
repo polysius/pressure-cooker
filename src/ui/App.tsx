@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import type { ChannelId } from '../core/model';
 import { BoardProvider, useBoard } from './board/BoardProvider';
 import {
@@ -51,6 +51,11 @@ function Layout() {
   const windowWidth = useWindowWidth();
   // What is drawn follows the window. What is remembered is only what the Owner chose.
   const shown = effectivePaneWidths(panes, windowWidth);
+
+  // A Thread opened from a click, a notification or the URL must not hide behind the collapsed rail.
+  useEffect(() => {
+    if (state.openThreadId) setPanes({ threadCollapsed: false });
+  }, [state.openThreadId, state.threadOpenRequests]);
 
   const channel = state.selectedChannelId ? state.channels[state.selectedChannelId] : undefined;
 
