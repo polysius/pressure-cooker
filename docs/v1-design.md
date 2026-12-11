@@ -23,7 +23,7 @@ Janko is a personal, Slack-like desktop app where the Owner and their Claude Cod
   - **model and effort:** default to the Channel Starter's, else to Janko's settings, which start at Opus with xhigh effort ([ADR 0005](adr/0005-model-assignment-built-into-janko.md)).
 - The model and effort can be changed later from the **Home thread**. The change applies at the next Message: Janko restarts the process on the same session.
 - Starting an Agent creates its **Home thread**. The Owner's replies there go to the Agent. A Message sent while the Agent is Working is delivered after its current step. This is verified in build step 5. If it doesn't hold, Janko keeps the Message until the turn ends.
-- Janko tells each Agent its name, Channel and Home thread, how to use the Board, and which model and effort its subagents use, through an appended system prompt. Coding subagents run on Sonnet with medium effort and decision-making subagents on Opus with xhigh effort, both set in Janko's settings. It adds the Janko MCP server to the Owner's own MCP servers.
+- Janko tells each Agent its name, Channel and Home thread, how to use the Board, and which model and effort its subagents use, through an appended system prompt. Coding subagents run on Sonnet with medium effort, and subagents that decide, review or check run on Opus with xhigh effort, both set in Janko's settings. A skill that sets its own subagent models, such as pstack's poteto-mode, keeps them. It adds the Janko MCP server to the Owner's own MCP servers.
 - An Agent's status is **Working**, **Idle** or **Ended**.
   - **Stop** interrupts the current step, and the Agent becomes Idle. Interrupting without killing the process is verified in build step 5. If it doesn't work, Stop kills the process and resumes the session, which looks the same to the Owner.
   - **End** stops the process and releases the Agent's Claims.
@@ -108,7 +108,7 @@ Janko is a personal, Slack-like desktop app where the Owner and their Claude Cod
 ## Source control
 
 - Janko uses a local-only git repo from build step 1.
-- It goes on GitHub only when the Owner asks. From then on, pushes go through the no-mistakes gate, as the Owner's global rules require.
+- It goes on GitHub only when the Owner asks. The Owner asked on 2026-12-10: Janko is the public repo `polysius/pressure-cooker`. Changes land through pull requests pushed with plain `git push`, as the Owner chose over the no-mistakes gate for this project, and a GitHub Actions workflow runs the typecheck and the tests on each one.
 
 ## Testing
 

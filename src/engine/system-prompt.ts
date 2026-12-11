@@ -31,8 +31,9 @@ function taskParagraph(agent: Agent): string {
 function subagentParagraph(settings: Settings): string {
   return (
     'When you start a subagent, pick its model and effort by its job. ' +
-    `Subagents that write, fix, refactor, test or check code run on ${settings.codingModel} with effort ${settings.codingEffort}. ` +
-    `Subagents that make decisions, review designs or judge alternatives run on ${settings.defaultModel} with effort ${settings.defaultEffort}. ` +
-    "Follow this assignment even when a skill such as pstack's poteto-mode starts the subagents."
+    `Subagents that write, fix or refactor code, or run its tests, run on ${settings.codingModel} with effort ${settings.codingEffort}. ` +
+    `Subagents that make decisions, review or check work, or judge alternatives run on ${settings.defaultModel} with effort ${settings.defaultEffort}. ` +
+    // The Owner's pstack rules assign each pstack role its own model, and a pstack run keeps them.
+    "When a skill you are running sets its subagents' models itself, as pstack's poteto-mode does, follow the skill instead."
   );
 }

@@ -42,7 +42,7 @@ An Idle Agent's process stops after 30 minutes. The next Message resumes the sam
 
 ## Choose models
 
-A new Agent runs on Opus with xhigh effort unless its Channel's Starter or the new-Agent form says otherwise. Janko also tells every Agent which model its subagents use: Sonnet with medium effort for coding work, and Opus with xhigh effort for decisions. Change these four values in **Settings** at the bottom of the sidebar. [ADR 0005](docs/adr/0005-model-assignment-built-into-janko.md) explains why Janko carries this assignment itself.
+A new Agent runs on Opus with xhigh effort unless its Channel's Starter or the new-Agent form says otherwise. Janko also tells every Agent which model its subagents use: Sonnet with medium effort for writing, fixing and testing code, and Opus with xhigh effort for decisions, reviews and checks. A skill that sets its own subagent models, such as pstack's poteto-mode, keeps them. Change these four values in **Settings** at the bottom of the sidebar. [ADR 0005](docs/adr/0005-model-assignment-built-into-janko.md) explains why Janko carries this assignment itself.
 
 ## Work with tasks
 
