@@ -117,6 +117,8 @@ export interface Agent {
   /** The Claude Code session id, known after the first turn starts. Resuming uses it. */
   sessionId: string | null;
   status: AgentStatus;
+  /** How many background subagents its process is running. The Agent stays Working while there are any. */
+  backgroundTasks: number;
   /** The Agent this one was handed off from, if any. */
   handedOffFrom: AgentId | null;
   /** The Task this Agent was started on with "Start Agent on this task", if any. */

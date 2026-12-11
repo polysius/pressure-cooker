@@ -32,7 +32,10 @@ export interface LaunchConfig {
 export interface Timing {
   /** Overrides `settings.idleTimeoutMinutes`. For tests. */
   idleTimeoutMs: number | null;
-  /** How long to wait for a new turn after a turn ends with Deliveries claude has not read. Then they are written again. */
+  /**
+   * How long to wait for a new turn that claude owes us: after a turn ends with Deliveries it has not read, they are
+   * written again; after the last background task finishes, the Agent goes Idle.
+   */
   redeliverMs: number;
   /** How long an interrupt may take before the process is killed instead. */
   stopGraceMs: number;
@@ -44,18 +47,24 @@ type Timer = ReturnType<typeof setTimeout>;
 export const TOOL_STOPPED_OUTPUT = 'Stopped before it finished.';
 
 /**
- * What a live process is doing. The Agent is Idle only in `between`, which needs a turn that has ended
- * and no written Delivery that claude has not yet read.
+ * What a live process is doing. The Agent is Idle only in `between`, which needs a turn that has ended,
+ * no written Delivery that claude has not yet read, and no background task running.
  * - between: no turn in flight. The idle timer runs.
  * - in-flight: a turn is running, or a Delivery was just written and its turn has not started yet.
  * - awaiting-turn: a turn ended but claude has not read everything written. The next Delivery may start a turn
  *   of its own, so the Agent stays Working. If none starts in time, claude dropped them and they are written again.
+ * - backgrounded: the turn ended while background subagents run. The Agent stays Working and no idle timer runs,
+ *   because stopping the process would kill the subagents. A Delivery written now starts a turn as usual.
+ * - waking: the last background task finished. claude starts a turn by itself to read the result, so the Agent
+ *   stays Working. If none starts in time, it goes Idle.
  * - interrupting: Stop was pressed. We wait for the turn to end.
  */
 type Turn =
   | { kind: 'between'; idleTimer: Timer | null }
   | { kind: 'in-flight' }
   | { kind: 'awaiting-turn'; timer: Timer }
+  | { kind: 'backgrounded' }
+  | { kind: 'waking'; timer: Timer }
   | { kind: 'interrupting'; timer: Timer };
 
 interface Running {
@@ -75,6 +84,8 @@ interface Running {
    * Board until claude echoes them, so a process that dies with some of them unread loses nothing.
    */
   unacknowledged: MessageId[];
+  /** How many background tasks the process reported running last. They die with the process. */
+  backgroundTasks: number;
 }
 
 type Phase = { kind: 'none' } | Running | { kind: 'stopping'; process: ClaudeProcess };
@@ -89,8 +100,10 @@ function turnTimer(turn: Turn): Timer | null {
     case 'between':
       return turn.idleTimer;
     case 'in-flight':
+    case 'backgrounded':
       return null;
     case 'awaiting-turn':
+    case 'waking':
     case 'interrupting':
       return turn.timer;
   }
@@ -165,6 +178,9 @@ export class AgentRunner {
       case 'awaiting-turn':
         // The turn already ended, so there is nothing to interrupt. A Message claude has not read is written
         // again when the wait ends, and that starts a turn like any other Message.
+      case 'backgrounded':
+      case 'waking':
+        // Nothing is in flight to interrupt, and the background tasks are not a step of the Agent's own.
       case 'between':
       case 'interrupting':
         break;
@@ -198,6 +214,7 @@ export class AgentRunner {
     if (phase.kind !== 'none') await phase.process.exited;
     this.phase = { kind: 'none' };
     this.closeOpenToolCalls();
+    this.board.setAgentBackgroundTasks(this.agentId, 0);
     if (this.board.getAgent(this.agentId)?.status === 'working') this.board.setAgentStatus(this.agentId, 'idle');
   }
 
@@ -244,6 +261,7 @@ export class AgentRunner {
       effort: agent.effort,
       turn: { kind: 'between', idleTimer: null },
       unacknowledged: [],
+      backgroundTasks: 0,
       sessionUnsaved: agent.sessionId === null,
     };
     this.unreadAtEnd.clear();
@@ -310,6 +328,11 @@ export class AgentRunner {
       case 'awaiting-turn':
         // The new Message may start the turn we are waiting for, so give it the whole wait again.
         this.setTurn(phase, this.awaitingTurn(phase));
+        break;
+      case 'backgrounded':
+      case 'waking':
+        // Already Working. The Message starts a turn, which its echo or init announces.
+        this.setTurn(phase, { kind: 'in-flight' });
         break;
       case 'in-flight':
       case 'interrupting':
@@ -379,18 +402,39 @@ export class AgentRunner {
           "Claude Code's sign-in has expired or is missing. Run `claude auth login` in a terminal, then send your Message again.",
         );
         break;
+      case 'background-tasks':
+        this.onBackgroundTasks(phase, output.tasks.length);
+        break;
       case 'turn-ended':
         this.onTurnEnded(phase);
         break;
     }
   }
 
+  private onBackgroundTasks(phase: Running, count: number): void {
+    phase.backgroundTasks = count;
+    this.board.setAgentBackgroundTasks(this.agentId, count);
+    if (phase.turn.kind === 'backgrounded' && count === 0) {
+      // claude reads a finished task's result in a turn it starts itself, so the Agent stays Working until then.
+      this.setTurn(phase, { kind: 'waking', timer: setTimeout(() => this.wakeTimedOut(phase), this.timing.redeliverMs) });
+    } else if (phase.turn.kind === 'waking' && count > 0) {
+      this.setTurn(phase, { kind: 'backgrounded' });
+    }
+  }
+
+  private wakeTimedOut(phase: Running): void {
+    if (this.phase === phase && phase.turn.kind === 'waking') this.enterBetween(phase);
+  }
+
   private onTurnEnded(phase: Running): void {
-    if (phase.turn.kind === 'between' || phase.turn.kind === 'awaiting-turn') return;
+    const { kind } = phase.turn;
+    if (kind === 'between' || kind === 'awaiting-turn' || kind === 'backgrounded' || kind === 'waking') return;
     if (this.board.getAgent(this.agentId)?.sessionId !== null) phase.sessionUnsaved = false;
     // Idle needs every written Delivery to have been read. Otherwise claude may be about to start the turn that reads it.
-    if (phase.unacknowledged.length === 0) this.enterBetween(phase);
-    else this.setTurn(phase, this.awaitingTurn(phase));
+    if (phase.unacknowledged.length > 0) this.setTurn(phase, this.awaitingTurn(phase));
+    // Idle also needs the background tasks to be done: stopping the process would kill them, and the Owner would be told too early.
+    else if (phase.backgroundTasks > 0) this.setTurn(phase, { kind: 'backgrounded' });
+    else this.enterBetween(phase);
   }
 
   // ---- turn state ----
@@ -451,6 +495,8 @@ export class AgentRunner {
     if (this.closed || phase.kind === 'none' || phase.process !== child) return;
     this.phase = { kind: 'none' };
     this.closeOpenToolCalls();
+    // The background tasks died with the process.
+    this.board.setAgentBackgroundTasks(this.agentId, 0);
 
     if (phase.kind === 'stopping') {
       // A Message may have arrived while the process was being killed, such as the Owner's reply right after End.

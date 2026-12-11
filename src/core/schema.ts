@@ -55,7 +55,8 @@ create table if not exists agents (
   handed_off_from text,
   started_on_task text,
   created_at text not null,
-  loop_count integer not null default 0
+  loop_count integer not null default 0,
+  background_tasks integer not null default 0
 );
 
 create table if not exists guests (
@@ -94,4 +95,5 @@ create table if not exists events (
 // so each one is added here when the table lacks it.
 export const addedColumns: readonly { table: string; column: string; type: string }[] = [
   { table: 'agents', column: 'effort', type: 'text' },
+  { table: 'agents', column: 'background_tasks', type: 'integer not null default 0' },
 ];

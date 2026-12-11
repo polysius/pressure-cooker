@@ -7,7 +7,8 @@ import { channelLabel } from '../board/names';
 import { sortedChannels } from '../board/state';
 import type { AgentPrefill } from './NewAgentForm';
 import { DEFAULT_EFFORT, EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
-import { StatusDot, statusLabel } from './StatusDot';
+import { agentStatusText } from '../board/agentStatus';
+import { StatusDot } from './StatusDot';
 
 const MODEL_CHOICES = ['opus', 'sonnet', 'haiku'];
 const DEFAULT_MODEL = '';
@@ -56,7 +57,7 @@ export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: Age
       <dl className="agent-facts">
         <dt>Status</dt>
         <dd className="agent-status">
-          <StatusDot status={agent.status} /> {statusLabel(agent.status)}
+          <StatusDot status={agent.status} /> {agentStatusText(agent)}
         </dd>
         <dt>Model</dt>
         <dd>{agent.model ?? 'Claude Code default'}</dd>

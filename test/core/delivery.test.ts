@@ -46,6 +46,7 @@ describe('decideDelivery (pure)', () => {
     projectFolder: '.',
     model: null, effort: null,
     sessionId: null,
+    backgroundTasks: 0,
     status,
     handedOffFrom: null,
     startedOnTask: null,

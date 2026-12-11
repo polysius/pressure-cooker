@@ -896,6 +896,18 @@ export class Board {
     return this.updateAgent(id, 'session_id', sessionId);
   }
 
+  /** Records how many background subagents the Agent's process runs. Announces it only when the count changes. */
+  setAgentBackgroundTasks(id: AgentId, count: number): Agent {
+    return this.write(() => {
+      const agent = this.requireAgent(id);
+      if (agent.backgroundTasks === count) return agent;
+      this.db.prepare('update agents set background_tasks = ? where id = ?').run(count, id);
+      const updated = this.requireAgent(id);
+      this.append({ type: 'agent', agent: updated });
+      return updated;
+    });
+  }
+
   /** Changes the model, the effort or both, as one change the engine applies at the Agent's next Message. */
   setAgentChoice(id: AgentId, patch: { model?: string | null | undefined; effort?: Effort | null | undefined }): Agent {
     return this.write(() => {

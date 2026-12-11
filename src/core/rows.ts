@@ -169,6 +169,7 @@ export function agentFromRow(row: Row): Agent {
     effort: effort === null ? null : effortSchema.parse(effort),
     sessionId: textOrNull(row, 'session_id'),
     status: agentStatusFromRow(row),
+    backgroundTasks: int(row, 'background_tasks'),
     handedOffFrom: handedOffFrom === null ? null : agentIdSchema.parse(handedOffFrom),
     startedOnTask: startedOnTask === null ? null : threadIdSchema.parse(startedOnTask),
     createdAt: text(row, 'created_at'),
