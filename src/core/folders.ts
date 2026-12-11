@@ -8,8 +8,10 @@ const NAME_LIMIT = 40;
 const EMPTY_NAME = 'thread';
 
 // A mention starts at an @ that does not follow a word character, so `email@host` is not one.
-// A folder name with whitespace is quoted: `@"My Project"`.
-const MENTION = /(?<!\w)@(?:"([^"]+)"|([^\s@]+))/g;
+// A folder name with whitespace or an @ is quoted: `@"My Project"`. A quote closes on its own line or not at all.
+const QUOTED_MENTION = /(?<!\w)@"([^"\n]+)"/g;
+// Anything up to the next whitespace, so `@me@work` is the folder `me@work`, not `me`.
+const PLAIN_MENTION = /(?<!\w)@([^\s"]\S*)/g;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
 
 // Characters Windows does not allow in a name, plus control characters. Tab, newline and the like are left for the
@@ -22,7 +24,7 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
 /** A folder name from a Channel's name or a Thread's first line. Mentions are dropped. See ADR 0008 for the rules. */
 export function folderNameFrom(text: string): string {
   const cleaned = text
-    .replace(/(?<!\w)@(?:"[^"]*"|\S+)/g, '')
+    .replace(/(?<!\w)@(?:"[^"\n]*"|\S+)/g, '')
     .toLowerCase()
     .replace(FORBIDDEN_CHARACTERS, '')
     .replace(/\s+/g, '-')
@@ -44,8 +46,7 @@ export function uniqueFolderName(base: string, taken: Iterable<string>): string 
 
 /** The first @word, other than @janko, that names a folder in `existing`. Returns the folder's own spelling. */
 export function mentionedFolder(markdown: string, existing: readonly string[]): string | null {
-  for (const [, quoted, word] of markdown.matchAll(MENTION)) {
-    const candidates = quoted === undefined ? [word, word?.replace(TRAILING_PUNCTUATION, '')] : [quoted];
+  for (const candidates of mentionCandidates(markdown)) {
     for (const candidate of candidates) {
       if (!candidate || candidate.toLowerCase() === AGENT_NAME) continue;
       const folder = existing.find((name) => name.toLowerCase() === candidate.toLowerCase());
@@ -53,6 +54,19 @@ export function mentionedFolder(markdown: string, existing: readonly string[]): 
     }
   }
   return null;
+}
+
+/**
+ * Every mention in the order it was written, each as the names it may stand for. A quoted one is its text. A plain one
+ * is the word, or the word without trailing punctuation. Both kinds are read, so a stray quote hides no later mention.
+ */
+function mentionCandidates(markdown: string): string[][] {
+  const quoted = [...markdown.matchAll(QUOTED_MENTION)].map((match) => ({ at: match.index, names: [match[1] ?? ''] }));
+  const plain = [...markdown.matchAll(PLAIN_MENTION)].map((match) => {
+    const word = match[1] ?? '';
+    return { at: match.index, names: [word, word.replace(TRAILING_PUNCTUATION, '')] };
+  });
+  return [...quoted, ...plain].sort((a, b) => a.at - b.at).map((mention) => mention.names);
 }
 
 /** The first non-empty line, which names a Thread's folder. */

@@ -8,6 +8,7 @@ describe('defaultRootFolder', () => {
     const home = path.join(os.homedir(), 'Pressure Cooker');
     expect(defaultRootFolder(undefined)).toBe(home);
     expect(defaultRootFolder('')).toBe(home);
+    expect(defaultRootFolder('   ')).toBe(home);
   });
 
   it('resolves any other value to a full path', () => {

@@ -91,6 +91,7 @@ describe('insertMention', () => {
 
   it('quotes a name with whitespace, and the server reads it back as that folder', () => {
     const mention = activeMention('ask @My', 7)!;
+    expect(insertMention('ask @me', mention, 'me@work').text).toBe('ask @"me@work" ');
     const { text, caret } = insertMention('ask @My', mention, 'My Project');
     expect(text).toBe('ask @"My Project" ');
     expect(caret).toBe(text.length);

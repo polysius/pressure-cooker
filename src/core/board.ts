@@ -291,7 +291,8 @@ function migrateChannels(db: DatabaseSync): void {
 
 // A drive path or a UNC share. A drive-relative `\\foo` is not one, though `path.isAbsolute` accepts it on Windows.
 function isFullPath(value: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value);
+  // A share's server name can't start with . or ?, which would make it a device path such as \\.\pipe or \\?\.
+  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/.?][^\\/]*[\\/][^\\/]+/.test(value);
 }
 
 function rebuildThreads(db: DatabaseSync): void {
@@ -1243,7 +1244,7 @@ export class Board {
   updateSettings(patch: Partial<Settings>): Settings {
     return this.write(() => {
       if (patch.rootFolder !== undefined && !isFullPath(patch.rootFolder.trim())) {
-        throw new BoardError('invalid', 'The root folder must be an absolute path.');
+        throw new BoardError('invalid', 'The root folder must be a full path on a drive, such as C:\\Pressure Cooker, or a network share.');
       }
       const settings = settingsSchema.parse({ ...this.getSettings(), ...patch });
       // Only what the patch sets is stored, so a default the Owner never changed keeps following the app's own default.

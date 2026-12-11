@@ -430,7 +430,7 @@ describe('settings', () => {
 
   it('refuses a root folder that is empty or not an absolute path', () => {
     const { board } = newBoardWithChannel();
-    for (const rootFolder of ['', '   ', 'relative\\folder', './here', '\\foo', '\\foo\\bar', '\\\\server']) {
+    for (const rootFolder of ['', '   ', 'relative\\folder', './here', '\\foo', '\\foo\\bar', '\\\\server', '\\\\.\\PhysicalDrive0', '\\\\.\\pipe\\x', '\\\\?\\C:\\x']) {
       expect(() => board.updateSettings({ rootFolder }), rootFolder).toThrow();
     }
     expect(board.getSettings().rootFolder).toBe(testRootFolder);

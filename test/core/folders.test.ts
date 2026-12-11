@@ -118,6 +118,17 @@ describe('mentionedFolder', () => {
   it('never adopts a folder named janko', () => {
     expect(mentionedFolder('@janko', ['janko'])).toBeNull();
   });
+
+  it('reads a name with an @ in it whole, quoted or not', () => {
+    expect(mentionedFolder('@janko @me@work fix it', ['me', 'me@work'])).toBe('me@work');
+    expect(mentionedFolder('@janko @"me@work" fix it', ['me', 'me@work'])).toBe('me@work');
+    expect(mentionedFolder('@janko @@scope', ['scope', '@scope'])).toBe('@scope');
+  });
+
+  it('lets a quote that never closes on its line hide no later mention', () => {
+    expect(mentionedFolder('@janko see @"x and @doom with "y"', ['doom'])).toBe('doom');
+    expect(mentionedFolder('@janko @"open\n@doom', ['doom'])).toBe('doom');
+  });
 });
 
 describe('FolderStore', () => {
