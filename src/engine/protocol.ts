@@ -141,20 +141,38 @@ function toolResultText(content: string | { type: string; text?: string | undefi
   return content.map((part) => part.text ?? `[${part.type}]`).join('\n');
 }
 
-/** claude echoes a slash command in its own markup, with the name and arguments split apart. */
-const commandEcho = /^<command-message>[\s\S]*?<\/command-message>\s*<command-name>([^<]*)<\/command-name>(?:\s*<command-args>([\s\S]*?)<\/command-args>)?/;
+const htmlEntities: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'", '&#x27;': "'" };
+
+/** One pass, so `&amp;lt;` becomes `&lt;` and not `<`. */
+const decodeEntities = (text: string) => text.replace(/&(?:lt|gt|amp|quot|#39|#x27);/g, (entity) => htmlEntities[entity] ?? entity);
 
 const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** CRLF and LF are the same line break, so a Message written with one may come back with the other. */
+const normalizeLines = (text: string) => text.replace(/\r\n/g, '\n').trim();
+
+/**
+ * The text of a command tag anywhere in the echo. claude writes the tags in more than one order: a built-in command
+ * such as /compact puts `<command-name>` first. The arguments run to the last closing tag because they may contain
+ * the closing tag themselves.
+ */
+function tagText(echo: string, tag: 'command-name' | 'command-args'): string | null {
+  const pattern = tag === 'command-args' ? /<command-args>([\s\S]*)<\/command-args>/ : /<command-name>([\s\S]*?)<\/command-name>/;
+  return pattern.exec(echo)?.[1] ?? null;
+}
 
 /**
  * Whether an echo (`message-consumed`) is claude reading the Message we wrote as `written`.
  * Plain text comes back as written. A slash command comes back as markup, so the name and arguments are compared.
  */
 export function echoMatches(written: string, echo: string): boolean {
-  if (written.trim() === echo.trim()) return true;
-  const command = commandEcho.exec(echo.trim());
-  if (!command) return false;
-  const [, name = '', args = ''] = command;
-  const writtenName = written.trim().match(/^\S+/)?.[0] ?? '';
-  return writtenName === name && collapse(written.trim().slice(writtenName.length)) === collapse(args);
+  const writtenText = normalizeLines(written);
+  const echoText = normalizeLines(echo);
+  if (writtenText === echoText) return true;
+
+  const name = tagText(echoText, 'command-name');
+  if (name === null) return false;
+  const args = tagText(echoText, 'command-args') ?? '';
+  const writtenName = writtenText.match(/^\S+/)?.[0] ?? '';
+  return writtenName === decodeEntities(name).trim() && collapse(writtenText.slice(writtenName.length)) === collapse(decodeEntities(args));
 }

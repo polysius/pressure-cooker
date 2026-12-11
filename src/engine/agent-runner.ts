@@ -34,8 +34,9 @@ export interface Timing {
   /** Overrides `settings.idleTimeoutMinutes`. For tests. */
   idleTimeoutMs: number | null;
   /**
-   * How long to wait for a turn that claude owes us. After a turn ends with Deliveries it has not read, they are
-   * written again. After the last background task finishes, a wake turn that does not come is given up on.
+   * How long to wait for a turn that claude owes us. Deliveries it has not read when this runs out are written
+   * again, once, and then given up on. After the last background task finishes, a wake turn that does not come in
+   * this time is given up on. Neither wait counts while a turn runs.
    */
   redeliverMs: number;
   /** How long an interrupt may take before the process is killed instead. */
@@ -52,7 +53,12 @@ export interface UnreadDelivery {
   messageId: MessageId;
   /** What was written. claude echoes the same text when it reads the Message. */
   text: string;
+  /** How many times it was written. It is re-sent once, so this is 1 or 2. */
+  writes: number;
 }
+
+/** How often a Delivery may be written. After the second write, claude most likely read it and its echo was not recognised. */
+const MAX_WRITES = 2;
 
 /** Independent facts about a running process. Each changes on its own event, and the status follows from them. */
 export interface Facts {
@@ -64,10 +70,9 @@ export interface Facts {
   backgroundTasks: string[];
   /** The list went from tasks to none, so claude starts a turn of its own. Cleared by the next turn start. */
   wakeExpected: boolean;
-  /** Stop sent an interrupt and waits for the turn to end. */
   /** Stop sent an interrupt. Only the Messages unread at that moment are dropped if it comes to a kill. */
   stopping: { graceTimer: Timer; dropOnKill: MessageId[] } | null;
-  /** The model or effort changed. The process is replaced at the next Idle moment. */
+  /** The model or effort changed. At the next Idle moment the process is replaced if they still differ from its own. */
   recycleWanted: boolean;
 }
 
@@ -118,6 +123,11 @@ interface Running {
   model: string | null;
   effort: Effort | null;
   facts: Facts;
+  /**
+   * Texts of Deliveries written twice whose first echo has come, so one more echo of each is on its way. Such an
+   * echo is consumed before any unread Delivery is matched, so it cannot mark a new Message with the same text as read.
+   */
+  expectedDuplicateEchoes: string[];
   /** Whether claude has echoed a Message since the current turn started. A turn that never does was not caused by stdin: it is the wake. */
   turnHadInput: boolean;
   /**
@@ -127,9 +137,9 @@ interface Running {
   sessionUnsaved: boolean;
   /** Runs only while the Agent is Idle. When it fires, the process stops. */
   idleTimer: Timer | null;
-  /** Runs from a turn's end while Deliveries are unread. When it fires, claude dropped them and they are written again. */
+  /** Runs while Deliveries are unread and no turn runs. When it fires, claude may have dropped them: they are written again, or given up on after a second write. */
   redeliverTimer: Timer | null;
-  /** Runs from a turn's end while a wake is expected. When it fires, claude absorbed the wake into an earlier turn. */
+  /** Runs from a turn's end while a wake is expected, and never while a turn runs. When it fires, claude absorbed the wake into an earlier turn. */
   wakeTimer: Timer | null;
 }
 
@@ -238,9 +248,14 @@ export class AgentRunner {
     const agent = this.board.getAgent(this.agentId);
     if (!agent) return;
     const hadBackgroundTasks = phase.facts.backgroundTasks.length > 0;
+    this.killProcess(phase, 'stop');
+    this.completeStop(agent, hadBackgroundTasks, unreadAtStop);
+  }
+
+  /** What Stop leaves behind once its process is gone or going: nothing runs, and the Owner is told what was given up. */
+  private completeStop(agent: Agent, hadBackgroundTasks: boolean, unreadAtStop: readonly MessageId[]): void {
     // Messages that arrived after Stop was pressed are the Owner's next instructions, so they are kept and sent.
     const droppedCount = this.board.dropDeliveries(agent.id, unreadAtStop);
-    this.killProcess(phase, 'stop');
     this.board.setAgentBackgroundTasks(agent.id, 0);
     this.setStatus('idle');
     this.postNote(agent, stopNote(hadBackgroundTasks, droppedCount));
@@ -259,8 +274,9 @@ export class AgentRunner {
     const phase = this.phase;
     if (this.closed || phase.kind !== 'running') return;
     const agent = this.board.getAgent(this.agentId);
-    if (!agent || !startedWithOtherChoice(phase, agent)) return;
-    phase.facts.recycleWanted = true;
+    if (!agent) return;
+    // Changing back to what the process runs with cancels the recycle.
+    phase.facts.recycleWanted = startedWithOtherChoice(phase, agent);
     this.factsChanged(phase);
   }
 
@@ -321,6 +337,7 @@ export class AgentRunner {
       model: agent.model,
       effort: agent.effort,
       facts: newFacts(),
+      expectedDuplicateEchoes: [],
       turnHadInput: false,
       sessionUnsaved: agent.sessionId === null,
       idleTimer: null,
@@ -369,12 +386,13 @@ export class AgentRunner {
         markdown: message.body.markdown,
       });
       phase.process.send(text);
-      phase.facts.unread.push({ messageId: message.id, text });
+      phase.facts.unread.push({ messageId: message.id, text, writes: 1 });
       written += 1;
     }
     if (written === 0) return;
-    // A new Message may be the one that starts the turn we are waiting for, so give it the whole wait again.
-    if (phase.redeliverTimer !== null) this.armRedeliverTimer(phase);
+    // With no turn running, claude owes us one for what we wrote. A new Message may be the one that starts it, so it
+    // gets the whole wait again. If no turn ever comes, the wait ends in a re-send and then in giving up.
+    if (!phase.facts.turnInFlight) this.armRedeliverTimer(phase);
     this.factsChanged(phase);
   }
 
@@ -453,27 +471,34 @@ export class AgentRunner {
     phase.turnHadInput = false;
     // A turn that starts while Messages we wrote are unread is the turn that reads them, not the wake, which still
     // follows. Clearing the wake here would flicker the Agent to Idle between the two. If claude folded the wake
-    // into that turn instead, the wake timer clears it.
-    if (phase.facts.unread.length === 0) {
-      phase.facts.wakeExpected = false;
-      clearTimeout(phase.wakeTimer ?? undefined);
-      phase.wakeTimer = null;
-    }
+    // into that turn instead, the wake timer, which starts again when this turn ends, clears it.
+    if (phase.facts.unread.length === 0) phase.facts.wakeExpected = false;
+    // The wake cannot start while a turn runs, so a long turn must not use up its wait.
+    clearTimeout(phase.wakeTimer ?? undefined);
+    phase.wakeTimer = null;
     clearTimeout(phase.redeliverTimer ?? undefined);
     phase.redeliverTimer = null;
     this.factsChanged(phase);
   }
 
   /**
-   * An echo marks sent the first unread Delivery with the same text. One that matches nothing is the echo of a
-   * Delivery we wrote twice, and must not mark the next Delivery, which claude has not read.
+   * An echo marks sent the first unread Delivery with the same text. The second echo of a Delivery we wrote twice is
+   * expected and consumed first, so it does not mark the next Delivery with the same text, which claude has not read.
    */
   private onEcho(phase: Running, agent: Agent, text: string): void {
     phase.turnHadInput = true;
+    const duplicate = phase.expectedDuplicateEchoes.findIndex((expected) => echoMatches(expected, text));
+    if (duplicate >= 0) {
+      phase.expectedDuplicateEchoes.splice(duplicate, 1);
+      return;
+    }
     const index = phase.facts.unread.findIndex((entry) => echoMatches(entry.text, text));
     if (index < 0) return;
     const [entry] = phase.facts.unread.splice(index, 1);
-    if (entry) this.board.markDeliveriesSent(agent.id, [entry.messageId]);
+    if (entry) {
+      this.board.markDeliveriesSent(agent.id, [entry.messageId]);
+      if (entry.writes > 1) phase.expectedDuplicateEchoes.push(entry.text);
+    }
     this.factsChanged(phase);
   }
 
@@ -524,14 +549,33 @@ export class AgentRunner {
     phase.redeliverTimer = setTimeout(() => this.redeliverDropped(phase), this.timing.redeliverMs);
   }
 
-  /** No turn started for the Messages claude never echoed, so claude dropped them, for example in an interrupt. Write them again. */
+  /**
+   * No turn started for the Messages claude never echoed, so claude may have dropped them, for example in an interrupt.
+   * Each is written once more. One already written twice is given up on: claude most likely read it and its echo has
+   * a shape we do not know, and writing it for ever would run it for ever.
+   */
   private redeliverDropped(phase: Running): void {
     if (this.phase !== phase) return;
     phase.redeliverTimer = null;
-    // Written again before the status is looked at, so the Agent does not flicker to Idle in between.
-    phase.facts.unread = [];
-    this.deliverPending();
+    const { unread } = phase.facts;
+    const resend = unread.filter((entry) => entry.writes < MAX_WRITES);
+    // The status is looked at only after the re-send, so the Agent does not flicker to Idle in between.
+    phase.facts.unread = resend;
+    for (const entry of resend) {
+      phase.process.send(entry.text);
+      entry.writes += 1;
+    }
+    this.giveUpOn(unread.filter((entry) => !resend.includes(entry)));
+    if (resend.length > 0) this.armRedeliverTimer(phase);
     this.factsChanged(phase);
+  }
+
+  private giveUpOn(entries: readonly UnreadDelivery[]): void {
+    if (entries.length === 0) return;
+    this.board.markDeliveriesSent(this.agentId, entries.map((entry) => entry.messageId));
+    for (const entry of entries) {
+      console.error(JSON.stringify({ event: 'janko.echo-unmatched', agentId: this.agentId, messageId: entry.messageId }));
+    }
   }
 
   /** Counts from the end of the last turn, and only while no turn runs: the wake cannot start before then. */
@@ -572,11 +616,16 @@ export class AgentRunner {
     if (status === 'working') {
       clearTimeout(phase.idleTimer ?? undefined);
       phase.idleTimer = null;
-    } else if (phase.facts.recycleWanted) {
+    } else if (phase.facts.recycleWanted && this.choiceChanged(phase)) {
       this.killProcess(phase, 'recycle');
     } else if (phase.idleTimer === null) {
       phase.idleTimer = setTimeout(() => this.onIdleTimeout(phase), this.idleTimeoutMs());
     }
+  }
+
+  private choiceChanged(phase: Running): boolean {
+    const agent = this.board.getAgent(this.agentId);
+    return agent !== null && agent !== undefined && startedWithOtherChoice(phase, agent);
   }
 
   // ---- stopping and exiting ----
@@ -599,6 +648,16 @@ export class AgentRunner {
     if (phase.kind === 'stopping') {
       // A Message may have arrived while the process was being killed, such as the Owner's reply right after End.
       // Whether it starts the process again is up to deliverPending: an Ended Agent wakes only for the Owner.
+      this.deliverPending();
+      return;
+    }
+    // A process that dies while Stop waits for its interrupt is Stop finishing, not a crash.
+    const { stopping } = phase.facts;
+    if (stopping !== null) {
+      const agent = this.board.getAgent(this.agentId);
+      clearTimers(phase);
+      if (agent) this.completeStop(agent, phase.facts.backgroundTasks.length > 0, stopping.dropOnKill);
+      // Messages sent after Stop waited for the interrupt, and go out now.
       this.deliverPending();
       return;
     }

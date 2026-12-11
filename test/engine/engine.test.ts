@@ -1285,7 +1285,9 @@ describe('the status follows from the facts', () => {
   });
 
   it('does not let the echo of a re-sent Message mark the next Delivery sent', async () => {
-    const h = setup({ redeliverMs: 400 });
+    // The fake starts a [solo] turn 2 s after the last one ends. A window of 1.2 s re-sends a Message once, and does
+    // not give up on it (at 2.4 s) before that turn reads it.
+    const h = setup({ redeliverMs: 1200 });
     const agent = h.createAgent();
     h.say(agent, '[tool 300] [solo] first');
     await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the step');
@@ -1302,6 +1304,121 @@ describe('the status follows from the facts', () => {
 
     await until(() => h.replies(agent).includes('ok: third') && h.status(agent) === 'idle', 'the third answered', 15_000);
     expect(deliveryStates(h, agent)).toEqual(['sent', 'sent', 'sent']);
+  });
+
+  it('writes a Message whose echo it cannot recognise at most twice, then counts it sent and goes Idle', async () => {
+    const h = setup({ redeliverMs: 300 });
+    const agent = h.createAgent();
+    h.say(agent, '[odd-echo] hello');
+    await until(() => deliveryStates(h, agent)[0] === 'sent', 'the Delivery given up on', 5000);
+    await until(() => h.status(agent) === 'idle', 'Idle');
+
+    // Long enough for several more redeliveries if there were any.
+    await pause(1200);
+    expect(h.stdin()).toHaveLength(2);
+    expect(deliveryStates(h, agent)).toEqual(['sent']);
+    expect(h.status(agent)).toBe('idle');
+  });
+
+  it('writes a Message claude never starts a turn for once more, then gives up and goes Idle', async () => {
+    const h = setup({ redeliverMs: 300 });
+    const agent = h.createAgent();
+    h.say(agent, '[swallow] hello');
+    await until(() => h.status(agent) === 'idle' && deliveryStates(h, agent)[0] === 'sent', 'Idle after the re-send', 5000);
+
+    expect(h.stdin()).toHaveLength(2);
+    expect(h.replies(agent)).toEqual([]);
+  });
+
+  it('answers the Owner\'s second identical Message instead of marking it sent from the echo of a duplicate', async () => {
+    const h = setup({ redeliverMs: 1200 }); // see the test above for why not shorter
+    const agent = h.createAgent();
+    const yes = '[solo] yes';
+    h.say(agent, '[tool 300] [solo] first');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the step');
+    h.say(agent, yes);
+    // claude starts the turn for "yes" late, so it is written again and both copies are read, one turn each.
+    await until(() => h.stdin().filter((e) => e.line?.includes('yes')).length === 2, 'yes written twice', 5000);
+    await until(() => h.replies(agent).filter((r) => r.includes('yes')).length === 1, 'the first copy answered', 15_000);
+    h.say(agent, yes);
+
+    // The echo of the second copy of the first "yes" is read now. The Owner's second "yes" is not.
+    await until(() => h.replies(agent).filter((r) => r.includes('yes')).length === 2, 'the second copy answered', 15_000);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent', 'pending']);
+
+    await until(() => h.replies(agent).filter((r) => r.includes('yes')).length === 3, "the Owner's second yes answered", 15_000);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent', 'sent']);
+  });
+
+  it('goes Idle once when a queued Message\'s turn outlasts the wait for the wake', async () => {
+    const h = setup({ redeliverMs: 2500 });
+    const agent = h.createAgent();
+    const statuses = watchStatuses(h, agent);
+    h.say(agent, '[bg 600] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+    h.say(agent, '[tool 1200] [solo] work');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool' && m.body.name === 'Bash'), 'the step');
+    h.say(agent, '[tool 1500] next');
+
+    // The wake turn comes after "next", which runs for longer than the wait for the wake.
+    await until(() => h.replies(agent).includes('background task finished') && h.replies(agent).some((r) => r.includes('next')) && h.status(agent) === 'idle', 'both turns and Idle', 20_000);
+
+    expect(statuses).toEqual(['working', 'idle']);
+  });
+
+  it('does not lose the wake turn to a model change made during a queued Message\'s long turn', async () => {
+    const h = setup({ redeliverMs: 2500 });
+    const agent = h.createAgent();
+    h.say(agent, '[bg 600] launch a subagent');
+    await until(() => h.replies(agent).length === 1 && h.board.getAgent(agent.id)?.backgroundTasks === 1, 'the subagent to run');
+    h.say(agent, '[tool 1200] [solo] work');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool' && m.body.name === 'Bash'), 'the step');
+    h.say(agent, '[tool 3500] next');
+    await until(() => homeMessages(h, agent).filter((m) => m.body.kind === 'tool' && m.body.name === 'Bash').length === 2, 'the next step', 10_000);
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.board.setAgentChoice(agent.id, { model: 'new-model' });
+    await until(() => !isAlive(pid), 'the recycle', 20_000);
+
+    expect(h.replies(agent)).toContain('background task finished');
+  });
+
+  it('treats a crash during Stop\'s interrupt as Stop finishing, and sends the Message written after Stop', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[deaf] [tool 30000] a long step');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the step');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.engine.stop(agent.id);
+    h.say(agent, 'after stop');
+    await pause(200);
+    process.kill(pid);
+    await until(() => h.replies(agent).includes('ok: after stop') && h.status(agent) === 'idle', 'the Message after Stop answered');
+
+    expect(notes(h, agent)).toEqual(['Stopped.']);
+    expect(deliveryStates(h, agent)).toEqual(['sent', 'sent']);
+    expect(h.starts()).toHaveLength(2);
+  });
+
+  it('does not restart for a model change that was changed back before the Idle moment', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[tool 800] work');
+    await until(() => homeMessages(h, agent).some((m) => m.body.kind === 'tool'), 'the step');
+    const [{ pid }] = h.starts() as [LogEntry];
+
+    h.board.setAgentChoice(agent.id, { model: 'new-model' });
+    await pause(100); // long enough for the runner to see the change
+    h.board.setAgentChoice(agent.id, { model: null });
+    await until(() => h.replies(agent).length === 1 && h.status(agent) === 'idle', 'the turn to end');
+    // A recycle would have asked for the process to be killed by now, and the next Message would start a second one.
+    await pause(500);
+    h.say(agent, 'again');
+    await until(() => h.replies(agent).includes('ok: again') && h.status(agent) === 'idle', 'the next Message answered');
+
+    expect(isAlive(pid)).toBe(true);
+    expect(h.starts()).toHaveLength(1);
   });
 });
 
