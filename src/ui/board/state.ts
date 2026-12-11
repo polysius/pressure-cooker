@@ -13,6 +13,7 @@ import type {
   ThreadId,
 } from '../../core/model';
 import type { Snapshot } from './api';
+import { inboxItems, type InboxItem } from './inbox';
 
 export type Connection = 'connecting' | 'open' | 'down';
 
@@ -183,4 +184,9 @@ export function threadsInChannel(state: BoardState, channelId: ChannelId): Threa
   return Object.values(state.threads)
     .filter((thread) => thread.channelId === channelId)
     .toSorted((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
+}
+
+/** The Inbox's open items, newest first. */
+export function openInboxItems(state: BoardState): InboxItem[] {
+  return inboxItems(Object.values(state.threads));
 }

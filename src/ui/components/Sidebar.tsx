@@ -1,7 +1,8 @@
-import type { Thread } from '../../core/model';
+import type { Thread, ThreadId } from '../../core/model';
 import { useBoard } from '../board/BoardProvider';
 import { channelLabel } from '../board/names';
-import { activeThreads, agentOfThread, sortedChannels } from '../board/state';
+import { inboxLabel } from '../board/inbox';
+import { activeThreads, agentOfThread, openInboxItems, sortedChannels } from '../board/state';
 import { ConnectionIndicator } from './ConnectionIndicator';
 import { StatusDot } from './StatusDot';
 
@@ -10,11 +11,14 @@ interface SidebarProps {
   onToggleCollapsed: () => void;
   onNewChannel: () => void;
   onSettings: () => void;
+  /** The Owner chose an Inbox item. Layout opens the Thread and shows the thread pane. */
+  onOpenInboxThread: (threadId: ThreadId) => void;
 }
 
-export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onSettings }: SidebarProps) {
+export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onSettings, onOpenInboxThread }: SidebarProps) {
   const { state, dispatch } = useBoard();
   const active = activeThreads(state);
+  const inbox = openInboxItems(state);
 
   if (collapsed) {
     return (
@@ -33,9 +37,19 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onSettings
 
       <section>
         <header className="sidebar-heading">
-          <h2>Inbox</h2>
+          <h2>{inbox.length > 0 ? `Inbox ${inbox.length}` : 'Inbox'}</h2>
         </header>
-        <p className="empty-line">Nothing yet</p>
+        {inbox.length === 0 && <p className="empty-line">Nothing yet</p>}
+        <ul>
+          {inbox.map((item) => (
+            <li key={`${item.threadId}-${item.kind}`}>
+              <button type="button" className="sidebar-item" onClick={() => onOpenInboxThread(item.threadId)}>
+                <span className="thread-name">{state.threads[item.threadId]?.title}</span>
+                <span className="inbox-kind">{inboxLabel(item.kind)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
       </section>
 
       <section>

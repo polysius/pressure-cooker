@@ -94,6 +94,8 @@ export const api = {
   /** A `null` value removes the key. */
   patchLabels: (threadId: ThreadId, patch: Record<string, string | null>) =>
     request<Labels>('PATCH', `/api/threads/${threadId}/labels`, patch),
+  /** Tells the Board the Owner has this Thread in view, which clears its Inbox items. */
+  markSeen: (threadId: ThreadId) => request<Thread>('POST', `/api/threads/${threadId}/seen`, {}),
   createChannel: (input: ChannelInput) => request<Channel>('POST', '/api/channels', input),
   updateChannel: (id: ChannelId, input: ChannelInput) => request<Channel>('PATCH', `/api/channels/${id}`, input),
   stopAgent: (id: AgentId) => request<unknown>('POST', `/api/agents/${id}/stop`, {}),
