@@ -118,7 +118,7 @@ function Layout() {
         )}
         {state.openThreadId && panes.threadCollapsed && (
           <div className="thread-rail">
-            <button type="button" className="quiet" aria-label="Expand thread pane" onClick={() => setPanes({ threadCollapsed: false })}>
+            <button type="button" className="quiet pane-toggle" aria-label="Expand thread pane" title="Expand thread pane" onClick={() => setPanes({ threadCollapsed: false })}>
               «
             </button>
           </div>

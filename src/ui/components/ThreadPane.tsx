@@ -72,7 +72,7 @@ export function ThreadPane({ threadId, onStartAgent, onCollapse }: ThreadPanePro
         <div className="pane-title">
           <h2>{thread.title}</h2>
           <div className="pane-title-actions">
-            <button type="button" className="quiet" aria-label="Collapse thread pane" onClick={onCollapse}>»</button>
+            <button type="button" className="quiet pane-toggle" aria-label="Collapse thread pane" title="Collapse thread pane" onClick={onCollapse}>»</button>
             <button type="button" className="quiet" onClick={() => dispatch({ type: 'open-thread', threadId: null })}>
               Close
             </button>

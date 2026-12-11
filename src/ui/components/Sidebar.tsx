@@ -20,7 +20,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onNewAgent
   if (collapsed) {
     return (
       <nav className="sidebar sidebar-rail" aria-label="Channels and Agents">
-        <button type="button" className="quiet" aria-label="Expand sidebar" onClick={onToggleCollapsed}>»</button>
+        <button type="button" className="quiet pane-toggle" aria-label="Expand sidebar" title="Expand sidebar" onClick={onToggleCollapsed}>»</button>
       </nav>
     );
   }
@@ -29,7 +29,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onNewAgent
     <nav className="sidebar" aria-label="Channels and Agents">
       <header className="sidebar-title">
         <h1 className="app-name">Janko</h1>
-        <button type="button" className="quiet" aria-label="Collapse sidebar" onClick={onToggleCollapsed}>«</button>
+        <button type="button" className="quiet pane-toggle" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={onToggleCollapsed}>«</button>
       </header>
 
       <section>

@@ -398,3 +398,18 @@
 .main {
   grid-column: 2;
 }
+
+/* A collapsed pane must stay easy to bring back, so its toggle is a real target, outlined on the rail. */
+.pane-toggle {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.sidebar-rail .pane-toggle,
+.thread-rail .pane-toggle {
+  border-color: var(--border);
+  background: var(--bg);
+}
