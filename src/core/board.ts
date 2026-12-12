@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { settingsSchema } from './codec';
 import { decideDelivery, deliveryTargetId } from './delivery';
-import { folderNameFrom, uniqueFolderName } from './folders';
+import { folderNameFrom, isFullPath, relocateWithin, ROOT_NOT_FULL_PATH, type RootMove, uniqueFolderName } from './folders';
 import type {
   Agent,
   AgentId,
@@ -287,12 +287,6 @@ function migrateChannels(db: DatabaseSync): void {
     insert.run(String(row.id), String(row.name), folderName, String(row.created_at));
   }
   db.exec('drop table channels; alter table channels_new rename to channels;');
-}
-
-// A drive path or a UNC share. A drive-relative `\\foo` is not one, though `path.isAbsolute` accepts it on Windows.
-function isFullPath(value: string): boolean {
-  // A share's server name can't start with . or ?, which would make it a device path such as \\.\pipe or \\?\.
-  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/.?][^\\/]*[\\/][^\\/]+/.test(value);
 }
 
 function rebuildThreads(db: DatabaseSync): void {
@@ -1242,21 +1236,44 @@ export class Board {
   }
 
   updateSettings(patch: Partial<Settings>): Settings {
+    return this.write(() => this.storeSettings(patch));
+  }
+
+  /**
+   * The Channel folders of `move` were moved. Sets the root folder and points every Agent Thread whose folder is a
+   * moved Channel folder, or inside one, at the same place under its new folder. Other Threads, such as v1 project
+   * folders under the old root, keep the folder they have.
+   */
+  applyRootMove(move: RootMove): Settings {
     return this.write(() => {
-      if (patch.rootFolder !== undefined && !isFullPath(patch.rootFolder.trim())) {
-        throw new BoardError('invalid', 'The root folder must be a full path on a drive, such as C:\\Pressure Cooker, or a network share.');
+      const settings = this.storeSettings({ rootFolder: move.to });
+      const update = this.db.prepare('update threads set folder = ? where id = ?');
+      for (const thread of this.listThreads()) {
+        if (thread.kind !== 'agent') continue;
+        const moved = relocateWithin(thread.folder, move.folders);
+        if (moved === null) continue;
+        update.run(moved, thread.id);
+        this.append({ type: 'thread', thread: this.requireThread(thread.id) });
       }
-      const settings = settingsSchema.parse({ ...this.getSettings(), ...patch });
-      // Only what the patch sets is stored, so a default the Owner never changed keeps following the app's own default.
-      const upsert = this.db.prepare(
-        'insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value',
-      );
-      for (const key of Object.keys(settings) as (keyof Settings)[]) {
-        if (patch[key] !== undefined) upsert.run(key, JSON.stringify(settings[key]));
-      }
-      this.append({ type: 'settings', settings });
       return settings;
     });
+  }
+
+  /** Stores the fields the patch sets and announces the settings. Call it inside `write`. */
+  private storeSettings(patch: Partial<Settings>): Settings {
+    if (patch.rootFolder !== undefined && !isFullPath(patch.rootFolder.trim())) {
+      throw new BoardError('invalid', ROOT_NOT_FULL_PATH);
+    }
+    const settings = settingsSchema.parse({ ...this.getSettings(), ...patch });
+    // Only what the patch sets is stored, so a default the Owner never changed keeps following the app's own default.
+    const upsert = this.db.prepare(
+      'insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value',
+    );
+    for (const key of Object.keys(settings) as (keyof Settings)[]) {
+      if (patch[key] !== undefined) upsert.run(key, JSON.stringify(settings[key]));
+    }
+    this.append({ type: 'settings', settings });
+    return settings;
   }
 
   // ---- deliveries ----

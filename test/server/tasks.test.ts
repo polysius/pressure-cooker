@@ -15,7 +15,7 @@ beforeEach(async () => {
   scratch = scratchBoard();
   board = scratch.board;
   channel = board.createChannel({ name: 'build' });
-  server = await startServer({ board, folders: scratch.folders, port: 0, agents: { stop: () => {}, end: () => {} } });
+  server = await startServer({ board, folders: scratch.folders, port: 0, agents: { stop: () => {}, end: () => {}, pause: async () => true, resume: () => {} } });
 });
 
 afterEach(async () => {

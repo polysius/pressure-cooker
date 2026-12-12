@@ -8,6 +8,9 @@ import type { Handler } from './server';
 export interface AgentControl {
   stop(agentId: AgentId): void;
   end(agentId: AgentId): void;
+  /** Stops every process and holds Deliveries back. False, with nothing stopped, when an Agent is Working. */
+  pause(): Promise<boolean>;
+  resume(): void;
 }
 
 export interface RouteSpec {

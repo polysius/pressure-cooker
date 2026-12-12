@@ -60,7 +60,7 @@ Everything lives in one root folder, `%USERPROFILE%\Pressure Cooker` unless you 
 
 To work on a project you already have, copy it into a Channel folder, for example `Pressure Cooker\personal\doom`. Then start the Agent with a Message that names the folder, such as `@janko @doom fix the save menu`. The Thread works in that folder instead of making a new one. Typing `@` in a composer lists `@janko` and the folders in that Channel's folder. A folder whose name has a space is written in quotes, such as `@"My Project"`, and the list does that for you.
 
-When you choose another root folder in **Settings**, existing Threads keep their folders where they are, and new Channels and Threads use the new root.
+When you choose another root folder in **Settings**, you can move the existing Channel folders there, with every Thread folder inside them. Pressure Cooker refuses the move while an Agent is Working, so wait until every Agent is Idle. Idle Agents carry on with the same session in the new place. Thread folders outside the Channel folders, such as projects from before 1.2.0, stay where they are. The move works only within one drive. If a folder is in use or the move fails, the folders that moved go back, and the message names any that could not. You can also leave the folders where they are: existing Threads then keep working in them, and new Channels and Threads use the new root.
 
 Drag the edge of the sidebar or the Thread pane to resize it, or use its collapse button to hide it. Pressure Cooker remembers the layout the next time it opens.
 

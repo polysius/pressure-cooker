@@ -29,6 +29,8 @@ beforeEach(async () => {
     agents: {
       stop: (id: AgentId) => calls.push(`stop ${id}`),
       end: (id: AgentId) => calls.push(`end ${id}`),
+      pause: async () => true,
+      resume: () => {},
     },
   });
 });

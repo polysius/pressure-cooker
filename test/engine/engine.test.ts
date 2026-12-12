@@ -34,6 +34,8 @@ interface SetupOptions {
   shutdownTimeoutMs?: number;
   /** Replaces the fake claude. */
   claude?: ClaudeCommand;
+  /** The longest `pause` waits for processes to exit. */
+  pauseTimeoutMs?: number;
   /** Leave the engine stopped, so a test can prepare the Board first. */
   start?: boolean;
 }
@@ -77,6 +79,7 @@ function setup(options: SetupOptions = {}): Harness {
     redeliverMs: options.redeliverMs ?? 400,
     ...(options.shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs: options.shutdownTimeoutMs }),
     stopGraceMs: 2000,
+    ...(options.pauseTimeoutMs === undefined ? {} : { pauseTimeoutMs: options.pauseTimeoutMs }),
   });
   if (options.start !== false) engine.start('http://127.0.0.1:4317');
 
@@ -132,6 +135,11 @@ async function until(condition: () => boolean, what: string, timeoutMs = 10_000)
     if (Date.now() > deadline) throw new Error(`Timed out waiting for: ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+async function untilValue<T>(value: () => T | undefined | false, what: string): Promise<T> {
+  await until(() => Boolean(value()), what);
+  return value() as T;
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -625,6 +633,82 @@ describe('End and waking', () => {
     h.say(agent, 'again');
     await until(() => h.replies(agent).length === 2, 'the second answer');
     expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
+  });
+});
+
+describe('pause', () => {
+  it('stops an Idle process without a status change, holds a Delivery back, and resumes the same session', async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, 'hello');
+    const sessionId = h.board.getAgent(agent.id)?.sessionId;
+    const [{ pid }] = h.starts() as [LogEntry];
+    const statuses = watchAgentEvents(h, agent);
+
+    expect(await h.engine.pause()).toBe(true);
+    expect(isAlive(pid)).toBe(false);
+    expect(h.status(agent)).toBe('idle');
+
+    h.say(agent, 'again');
+    await pause(600);
+    expect(h.starts()).toHaveLength(1);
+    expect(h.board.pendingDeliveries(agent.id)).toHaveLength(1);
+
+    h.engine.resume();
+    await until(() => h.replies(agent).length === 2, 'the second answer');
+    expect(flagValue(h.starts()[1]?.argv, '--resume')).toBe(sessionId);
+    expect(statuses.some((event) => event.status === 'ended')).toBe(false);
+  });
+
+  it('refuses while an Agent is Working, and stops nothing', async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    h.say(agent, '[bg 1000] start a subagent');
+    await until(() => h.status(agent) === 'working', 'the Agent to be Working');
+    const [{ pid }] = (await untilValue(() => h.starts()[0] && h.starts(), 'the process to start')) as [LogEntry];
+
+    expect(await h.engine.pause()).toBe(false);
+    expect(isAlive(pid)).toBe(true);
+  });
+
+  it('does not start a process for an Agent created during the pause until resume', async () => {
+    const h = setup();
+    expect(await h.engine.pause()).toBe(true);
+    const agent = h.createAgent('bo', '@janko hello');
+    await pause(600);
+    expect(h.starts()).toHaveLength(0);
+
+    h.engine.resume();
+    await until(() => h.replies(agent).length === 1, 'the answer after resume');
+  });
+  it('still delivers to the next Agent when one Agent fails to start on resume', async () => {
+    const h = setup();
+    const ada = h.createAgent('ada');
+    const bo = h.createAgent('bo');
+    expect(await h.engine.pause()).toBe(true);
+    // The MCP config of ada is a folder, so writing it fails when ada's process starts.
+    fs.mkdirSync(path.join(h.dataDir, 'mcp', `${ada.id}.json`), { recursive: true });
+    h.say(ada, 'hi');
+    h.say(bo, 'hi');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(() => h.engine.resume()).not.toThrow();
+
+    await until(() => h.replies(bo).length === 1, 'the answer of the Agent that could start');
+    expect(h.board.pendingDeliveries(bo.id)).toHaveLength(0);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it('resolves false and resumes when the processes do not exit within the time limit', async () => {
+    const h = setup({ pauseTimeoutMs: 100 });
+    const agent = await startAndAnswer(h, 'hello');
+    vi.spyOn(AgentRunner.prototype, 'pause').mockImplementation(() => new Promise(() => {}));
+
+    expect(await h.engine.pause()).toBe(false);
+    vi.restoreAllMocks();
+
+    h.say(agent, 'again');
+    await until(() => h.replies(agent).length === 2, 'the answer after the timeout resumed the engine');
   });
 });
 

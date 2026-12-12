@@ -31,6 +31,8 @@ export const registerGuestBody = z.object({ name: nonEmpty }).strict();
 
 export const settingsPatchBody = settingsSchema.partial().strict();
 
+export const moveRootBody = settingsSchema.pick({ rootFolder: true }).strict();
+
 /** A null model or effort means Claude Code's default. At least one of the two must be given. */
 export const patchAgentBody = z
   .object({ model: nonEmpty.nullable().optional(), effort: effortSchema.nullable().optional() })
