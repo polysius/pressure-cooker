@@ -212,3 +212,24 @@ textarea.run-card-brief {
 .run-card[data-state='expired'] {
   color: var(--muted);
 }
+
+/* Mode tint: the color arrives per Message as --mode-color, set from Settings. */
+.mode-tinted {
+  border-left: 3px solid var(--mode-color);
+  background: color-mix(in srgb, var(--mode-color) 8%, transparent);
+  padding: var(--space-1) var(--space-3);
+}
+
+.mode-tinted .tool:not([data-state='error']) {
+  border-left-color: transparent;
+}
+
+/* A helper's tool line sits under the flow, so it reads as someone else's line. */
+.tool-helper {
+  margin-left: var(--space-4);
+}
+
+.mode-subagent {
+  border-left-width: 2px;
+  background: color-mix(in srgb, var(--mode-color) 5%, transparent);
+}

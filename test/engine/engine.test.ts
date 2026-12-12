@@ -9,7 +9,7 @@ import { openBoard, type Board } from '../../src/core/board';
 import { inboxItems } from '../../src/core/inbox';
 import { defaultSettings, type Agent, type AgentStatus, type BoardEvent, type Channel, type Message } from '../../src/core/model';
 import { cleanClaudeEnv, type ClaudeCommand } from '../../src/engine/claude-process';
-import { AgentRunner } from '../../src/engine/agent-runner';
+import { AgentRunner, TOOL_STOPPED_OUTPUT } from '../../src/engine/agent-runner';
 import { AgentEngine } from '../../src/engine/engine';
 import { buildSystemPrompt } from '../../src/engine/system-prompt';
 import { notificationFor } from '../../src/main/notifications';
@@ -264,6 +264,17 @@ describe('starting an Agent', () => {
     expect(statuses).toEqual(['working', 'idle']);
   });
 
+  it("closes a helper's tool line that never got a result once the call that started the helper returns", async () => {
+    const h = setup();
+    const agent = await startAndAnswer(h, '[helper-open] go');
+
+    const tools = homeMessages(h, agent).flatMap((m) => (m.body.kind === 'tool' ? [m.body] : []));
+    expect(tools.map((t) => [t.name, t.parentToolUseId === null ? 'own' : 'helper', t.output, t.isError])).toEqual([
+      ['Agent', 'own', 'helper stopped', true],
+      ['Bash', 'helper', TOOL_STOPPED_OUTPUT, true],
+    ]);
+  });
+
   it('turns tool calls into tool Messages with their output filled in', async () => {
     const h = setup();
     const agent = await startAndAnswer(h, '[write src/a.ts] [tool 50] go');
@@ -515,12 +526,12 @@ describe('tool lines that never get a result', () => {
     const open = h.board.postMessage({
       threadId: agent.threadId,
       author: { kind: 'agent', agentId: agent.id },
-      body: { kind: 'tool', toolUseId: 'toolu_old', name: 'Bash', input: {}, output: null, isError: false },
+      body: { kind: 'tool', toolUseId: 'toolu_old', name: 'Bash', input: {}, output: null, isError: false, parentToolUseId: null },
     });
     const finished = h.board.postMessage({
       threadId: agent.threadId,
       author: { kind: 'agent', agentId: agent.id },
-      body: { kind: 'tool', toolUseId: 'toolu_done', name: 'Read', input: {}, output: 'fine', isError: false },
+      body: { kind: 'tool', toolUseId: 'toolu_done', name: 'Read', input: {}, output: 'fine', isError: false, parentToolUseId: null },
     });
 
     h.engine.start('http://127.0.0.1:4317');
@@ -757,6 +768,33 @@ describe('background subagents', () => {
     // The Owner hears about it once, and only after the subagent is done.
     expect(notificationsFor(events)).toEqual([{ atEvent: events.length - 1 }]);
     expect(h.starts()).toHaveLength(1);
+  });
+
+  it("posts a subagent's tool calls with their parent id and output, and leaves the status as it was", async () => {
+    const h = setup();
+    const agent = h.createAgent();
+    const events = watchAgentEvents(h, agent);
+    h.say(agent, '[bg 600] start a subagent');
+
+    await until(() => h.replies(agent).includes(wakeText) && h.status(agent) === 'idle', 'the wake turn and Idle');
+    const tools = h.board.listMessages(agent.threadId).flatMap((m) => (m.body.kind === 'tool' ? [m.body] : []));
+    const launch = tools.find((t) => t.name === 'Agent');
+    expect(launch).toMatchObject({ parentToolUseId: null, output: 'Async agent launched successfully.' });
+    // The subagent's text is not recorded, only its tool call with the id of the call that started it.
+    expect(tools).toHaveLength(2);
+    expect(tools.find((t) => t.name === 'Bash')).toMatchObject({
+      parentToolUseId: launch?.toolUseId,
+      input: { command: 'sleep 600' },
+      output: '(Bash completed with no output)',
+      isError: false,
+    });
+    expect(h.replies(agent)).not.toContain('SUBDONE');
+
+    // The same status sequence, background count and notification as the test above.
+    expect(events.slice(0, -1).every((e) => e.status === 'working')).toBe(true);
+    expect(events.at(-1)?.status).toBe('idle');
+    expect(events.map((e) => e.backgroundTasks).filter((n, i, all) => n !== all[i - 1])).toEqual([0, 1, 0]);
+    expect(notificationsFor(events)).toEqual([{ atEvent: events.length - 1 }]);
   });
 
   it('does not stop the process on the idle timeout while a subagent runs, and stops it after', async () => {

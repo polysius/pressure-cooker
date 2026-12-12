@@ -62,6 +62,10 @@ When you ask it to build, @janko writes a brief from the grilling, with the path
 
 With the switch on, the build starts as the first Message of a Fresh session in the same folder, so it begins from the brief and the docs rather than the whole grilling conversation. With the switch off, it goes to the Agent you have been talking to, and only while that Agent is Idle: Run is greyed out and a `yes` is refused until it finishes. A `yes` runs only the card you are looking at, so if @janko posts a newer card just before you reply, Pressure Cooker asks you to read it first. Starting a Fresh session ends a card that is still waiting. The card is the only way an Agent's words become your Message, because skills like poteto-mode are marked as yours to start ([ADR 0007](docs/adr/0007-owner-only-skills-through-a-run-card.md)).
 
+### Mode colors
+
+Each of @janko's Messages is tinted by what the Thread was doing when it was written, its **Mode**. A Thread starts out Talking, with no tint. It turns Grilling, blue, once the grilling skills load, and Building, red, once a Run card runs poteto-mode. During a build, the tool lines of poteto-mode's helpers show in a lighter red, indented under the rest. Only the grilling skills and poteto-mode change the Mode, and nothing turns it back to Talking. Change the three colors in **Settings**.
+
 ## The Inbox
 
 The **Inbox** at the top of the sidebar lists what needs you, with a count:

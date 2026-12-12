@@ -438,4 +438,12 @@ describe('static files', () => {
     expect((await fetch(bare.url + '/')).status).toBe(404);
     await bare.close();
   });
+
+  it('accepts Mode colors as a whole object in Settings and refuses a bad one', async () => {
+    const colors = { grilling: '#112233', building: '#445566', buildingSubagent: '#778899' };
+    expect((await call('PATCH', '/api/settings', { modeColors: colors })).json.modeColors).toEqual(colors);
+    expect((await call('PATCH', '/api/settings', { modeColors: { ...colors, building: 'red' } })).status).toBe(400);
+    expect((await call('PATCH', '/api/settings', { modeColors: { grilling: '#112233' } })).status).toBe(400);
+    expect((await call('GET', '/api/settings')).json.modeColors).toEqual(colors);
+  });
 });

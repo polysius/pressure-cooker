@@ -9,6 +9,7 @@
 //   [wake-delay <ms>] with [bg]: the finished task's own turn starts <ms> later, which holds the waking window open
 //   [write <path>]   a Write tool call for <path>
 //   [edit <path>]    an Edit tool call for <path>
+//   [helper-open]    a subagent that starts a Bash call and returns before that call has a result
 //   [signed-out]     answer like a claude with no sign-in
 //   [exit <code>]    exit at once with <code>
 //   [deaf]           ignore an interrupt during this turn, to test Stop's fallback of killing the process
@@ -118,6 +119,14 @@ async function runTurn(text) {
     conversation('user', [{ tool_use_id: id, type: 'tool_result', content: `updated ${filePath}`, is_error: false }]);
   }
 
+  if (text.includes('[helper-open]')) {
+    const parentId = nextToolId();
+    conversation('assistant', [{ type: 'tool_use', id: parentId, name: 'Agent', input: { description: 'helper', subagent_type: 'general-purpose', prompt: 'look' } }]);
+    const childId = nextToolId();
+    conversation('assistant', [{ type: 'tool_use', id: childId, name: 'Bash', input: { command: 'echo hi' } }], { parent_tool_use_id: parentId });
+    conversation('user', [{ tool_use_id: parentId, type: 'tool_result', content: 'helper stopped', is_error: true }]);
+  }
+
   const tool = text.match(/\[tool (\d+)\]/);
   if (tool) {
     const id = nextToolId();
@@ -162,6 +171,12 @@ function launchBackgroundTask(ms, wakeDelayMs) {
   conversation('user', [{ tool_use_id: toolUseId, type: 'tool_result', content: [{ type: 'text', text: 'Async agent launched successfully.' }], is_error: false }]);
 
   setTimeout(() => {
+    // The subagent's own steps, which claude prints with the id of the call that started it. Its text is printed too.
+    const subagentToolId = nextToolId();
+    const subagentLine = (type, content) => conversation(type, content, { parent_tool_use_id: toolUseId });
+    subagentLine('assistant', [{ type: 'tool_use', id: subagentToolId, name: 'Bash', input: { command: `sleep ${ms}` } }]);
+    subagentLine('user', [{ tool_use_id: subagentToolId, type: 'tool_result', content: '(Bash completed with no output)', is_error: false }]);
+    subagentLine('assistant', [{ type: 'text', text: 'SUBDONE' }]);
     emit({ type: 'system', subtype: 'task_notification', task_id: taskId, tool_use_id: toolUseId, status: 'completed', summary: description });
     backgroundTasks.splice(0, backgroundTasks.length, ...backgroundTasks.filter((task) => task.task_id !== taskId));
     emitBackgroundTasks();
