@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { settingsSchema } from './codec';
 import { decideDelivery, deliveryTargetId } from './delivery';
+import { briefProblem, commandProblem, isWaiting, runMessage } from './run-card';
 import { folderNameFrom, isFullPath, relocateWithin, ROOT_NOT_FULL_PATH, type RootMove, uniqueFolderName } from './folders';
 import type {
   Agent,
@@ -24,6 +25,7 @@ import type {
   Message,
   MessageBody,
   MessageId,
+  RunCard,
   Seq,
   Settings,
   TaskState,
@@ -678,24 +680,28 @@ export class Board {
    * Owner's next reply (`startMessageId` is null), and the earlier Messages stay in the Thread.
    */
   startFreshSession(threadId: ThreadId): { thread: AgentThread; agent: Agent } {
-    return this.write(() => {
-      const thread = this.requireAgentThread(threadId);
-      const current = this.requireAgent(thread.agentId);
-      this.endAgentInTransaction(current.id);
-      const agent = this.insertAgent({
-        id: newId('ag') as AgentId,
-        name: AGENT_NAME,
-        channelId: thread.channelId,
-        threadId,
-        model: current.model,
-        effort: current.effort,
-        startMessageId: null,
-        startedOnTask: null,
-      });
-      this.db.prepare('update threads set agent_id = ? where id = ?').run(agent.id, threadId);
-      const notice = this.insertMessage(this.requireAgentThread(threadId), { kind: 'app' }, { kind: 'notice', text: 'Started a fresh session.' });
-      return { thread: this.touchAgentThread(threadId, notice.createdAt), agent };
+    return this.write(() => this.startFreshSessionInTransaction(threadId));
+  }
+
+  private startFreshSessionInTransaction(threadId: ThreadId): { thread: AgentThread; agent: Agent } {
+    const thread = this.requireAgentThread(threadId);
+    const current = this.requireAgent(thread.agentId);
+    this.endAgentInTransaction(current.id);
+    // A card is the old session's proposal, so a new session starts without it.
+    for (const card of this.waitingCardsOf(threadId)) this.saveRunCard(card, { state: 'expired' });
+    const agent = this.insertAgent({
+      id: newId('ag') as AgentId,
+      name: AGENT_NAME,
+      channelId: thread.channelId,
+      threadId,
+      model: current.model,
+      effort: current.effort,
+      startMessageId: null,
+      startedOnTask: null,
     });
+    this.db.prepare('update threads set agent_id = ? where id = ?').run(agent.id, threadId);
+    const notice = this.insertMessage(this.requireAgentThread(threadId), { kind: 'app' }, { kind: 'notice', text: 'Started a fresh session.' });
+    return { thread: this.touchAgentThread(threadId, notice.createdAt), agent };
   }
 
   /** Makes the Agent and the Owner's Message that starts it, for a Thread that already points at the new Agent. */
@@ -752,13 +758,111 @@ export class Board {
   }
 
   postMessage(input: { threadId: ThreadId; author: Author; body: MessageBody }): Message {
+    return this.write(() => this.postInTransaction(input.threadId, input.author, input.body));
+  }
+
+  /** Inserts the Message and moves the Thread's activity time to it. Runs inside a transaction. */
+  private postInTransaction(threadId: ThreadId, author: Author, body: MessageBody): Message {
+    const thread = this.requireThread(threadId);
+    const message = this.insertMessage(thread, author, body);
+    this.db.prepare('update threads set last_activity_at = ? where id = ?').run(message.createdAt, thread.id);
+    this.append({ type: 'thread', thread: this.requireThread(thread.id) });
+    return message;
+  }
+
+  // ---- Run cards (ADR 0007) ----
+
+  /**
+   * An Agent proposes a skill only the Owner may start. The Agent must be its Thread's current Agent, so a card never
+   * comes from an old session. The Thread's older waiting cards become `replaced` in the same transaction.
+   */
+  postRunCard(input: { agentId: AgentId; command: string; brief: string; freshSession: boolean }): Message {
+    const problem = commandProblem(input.command) ?? briefProblem(input.brief);
+    if (problem) throw new BoardError('invalid', problem);
     return this.write(() => {
-      const thread = this.requireThread(input.threadId);
-      const message = this.insertMessage(thread, input.author, input.body);
-      this.db.prepare('update threads set last_activity_at = ? where id = ?').run(message.createdAt, thread.id);
-      this.append({ type: 'thread', thread: this.requireThread(thread.id) });
-      return message;
+      const agent = this.requireAgent(input.agentId);
+      const thread = this.requireAgentThread(agent.threadId);
+      if (thread.agentId !== agent.id) throw new BoardError('forbidden', 'Only the current Agent of a Thread can post a Run card in it.');
+      for (const old of this.waitingCardsOf(thread.id)) this.saveRunCard(old, { state: 'replaced' });
+      const card: RunCard = {
+        kind: 'run-card',
+        command: input.command,
+        brief: input.brief,
+        freshSession: input.freshSession,
+        state: 'waiting',
+        ranMessageId: null,
+      };
+      return this.postInTransaction(thread.id, { kind: 'agent', agentId: agent.id }, card);
     });
+  }
+
+  /** The Thread's one waiting Run card, if it has one. */
+  waitingRunCard(threadId: ThreadId): Message | null {
+    return this.waitingCardsOf(threadId).at(-1) ?? null;
+  }
+
+  /** The Owner's edits to a waiting card. */
+  editRunCard(messageId: MessageId, edits: { brief?: string | undefined; freshSession?: boolean | undefined }): Message {
+    return this.write(() => this.saveRunCard(this.requireWaitingCard(messageId), this.validEdits(edits)));
+  }
+
+  dismissRunCard(messageId: MessageId): Message {
+    return this.write(() => this.saveRunCard(this.requireWaitingCard(messageId), { state: 'dismissed' }));
+  }
+
+  /**
+   * Runs a waiting card in one transaction: the edits are applied, a Fresh session starts if `freshSession` is on (the
+   * route has already ended the old process through the engine), the Owner Message `runMessage(card)` is posted, and the
+   * card becomes `ran` with that Message's id. The new Agent, or the current one, gets the Message as a Delivery.
+   */
+  runRunCard(messageId: MessageId, change: { brief?: string | undefined; freshSession?: boolean | undefined } = {}): { card: Message; message: Message } {
+    return this.write(() => {
+      const waiting = this.requireWaitingCard(messageId);
+      const edits = this.validEdits(change);
+      const card: RunCard = { ...this.runCardOf(waiting), ...edits };
+      if (card.freshSession) this.startFreshSessionInTransaction(waiting.threadId);
+      const message = this.postInTransaction(waiting.threadId, { kind: 'owner' }, { kind: 'text', markdown: runMessage(card) });
+      return { card: this.saveRunCard(waiting, { ...edits, state: 'ran', ranMessageId: message.id }), message };
+    });
+  }
+
+  private validEdits(edits: { brief?: string | undefined; freshSession?: boolean | undefined }): Partial<RunCard> {
+    if (edits.brief !== undefined) {
+      const problem = briefProblem(edits.brief);
+      if (problem) throw new BoardError('invalid', problem);
+    }
+    return {
+      ...(edits.brief === undefined ? {} : { brief: edits.brief }),
+      ...(edits.freshSession === undefined ? {} : { freshSession: edits.freshSession }),
+    };
+  }
+
+  private waitingCardsOf(threadId: ThreadId): Message[] {
+    return this.db
+      .prepare("select * from messages where thread_id = ? and json_extract(body, '$.kind') = 'run-card' and json_extract(body, '$.state') = 'waiting' order by n")
+      .all(threadId)
+      .map(messageFromRow);
+  }
+
+  private runCardOf(message: Message): RunCard {
+    if (message.body.kind !== 'run-card') throw new BoardError('invalid', `Message ${message.id} is not a Run card`);
+    return message.body;
+  }
+
+  private requireWaitingCard(messageId: MessageId): Message {
+    const message = this.getMessage(messageId);
+    if (!message) throw new BoardError('not-found', `No message ${messageId}`);
+    const card = this.runCardOf(message);
+    if (!isWaiting(card)) throw new BoardError('conflict', `This Run card is not waiting. It is ${card.state}.`);
+    return message;
+  }
+
+  /** Stores a changed card and announces the Message again, so a viewer replaces it by id. */
+  private saveRunCard(message: Message, change: Partial<RunCard>): Message {
+    const saved: Message = { ...message, body: { ...this.runCardOf(message), ...change } };
+    this.db.prepare('update messages set body = ? where id = ?').run(JSON.stringify(saved.body), saved.id);
+    this.append({ type: 'message', message: saved });
+    return saved;
   }
 
   /** A tool call's output arrives after the call was posted. */

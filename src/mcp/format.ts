@@ -62,6 +62,10 @@ function formatMessage(message: Message, board: BoardView, includeToolCalls: boo
       return `${who}, ${message.createdAt}:\n${body.markdown}`;
     case 'notice':
       return `${who}, ${message.createdAt} (notice): ${body.text}`;
+    case 'run-card': {
+      const how = body.freshSession ? 'fresh session' : 'current session';
+      return `${who}, ${message.createdAt}:\nRun card (${body.state}): ${body.command}, ${how}\n${body.brief}`;
+    }
     case 'tool': {
       if (!includeToolCalls) return null;
       const output = body.output === null ? 'no result yet' : clip(body.output);

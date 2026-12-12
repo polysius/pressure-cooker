@@ -174,5 +174,8 @@ export function echoMatches(written: string, echo: string): boolean {
   if (name === null) return false;
   const args = tagText(echoText, 'command-args') ?? '';
   const writtenName = writtenText.match(/^\S+/)?.[0] ?? '';
-  return writtenName === decodeEntities(name).trim() && collapse(writtenText.slice(writtenName.length)) === collapse(decodeEntities(args));
+  if (writtenName !== decodeEntities(name).trim()) return false;
+  // claude may or may not escape `&` and `<` in the arguments, so the written text may match either form.
+  const writtenArgs = collapse(writtenText.slice(writtenName.length));
+  return writtenArgs === collapse(decodeEntities(args)) || writtenArgs === collapse(args);
 }

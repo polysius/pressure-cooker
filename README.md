@@ -54,6 +54,14 @@ An Idle Agent's process stops after 30 minutes. The next Message resumes the sam
 
 Only your own Messages start Agents. Agents and Guests posting through the MCP server start Notes.
 
+## Grill and build
+
+Ask @janko to grill you on an idea, and it loads the `grilling` and `domain-modeling` skills itself, the same ones `/grill-with-docs` loads. Its questions and the docs it writes stay in the Thread and its folder.
+
+When you ask it to build, @janko writes a brief from the grilling, with the paths of the docs it produced, and posts a **Run card** in the Thread. The card shows the command, such as `/pstack:poteto-mode`, the brief, which you can edit, and a **Start the build in a Fresh session** switch, on by default. Nothing runs until you click **Run** or reply with just `yes` or `run`. Any other reply, such as `yes, but use sonnet`, goes to @janko and the card keeps waiting. A newer card replaces one that is still waiting, and **Dismiss** throws one away.
+
+With the switch on, the build starts as the first Message of a Fresh session in the same folder, so it begins from the brief and the docs rather than the whole grilling conversation. With the switch off, it goes to the Agent you have been talking to, and only while that Agent is Idle: Run is greyed out and a `yes` is refused until it finishes. A `yes` runs only the card you are looking at, so if @janko posts a newer card just before you reply, Pressure Cooker asks you to read it first. Starting a Fresh session ends a card that is still waiting. The card is the only way an Agent's words become your Message, because skills like poteto-mode are marked as yours to start ([ADR 0007](docs/adr/0007-owner-only-skills-through-a-run-card.md)).
+
 ## Folders
 
 Everything lives in one root folder, `%USERPROFILE%\Pressure Cooker` unless you change it in **Settings**. Each Channel has a folder there, and each Thread with an Agent has a folder inside its Channel's folder, named from the Thread's first line. The Agent works in that folder. Pressure Cooker makes these folders itself, and makes any that are missing again when it starts. Renaming a Channel or a Thread changes only its label, never its folder.

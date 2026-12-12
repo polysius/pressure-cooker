@@ -201,6 +201,32 @@ export function createJankoMcpServer(api: BoardApi, who: Identity, { taskTools =
       },
       ({ thread_id, labels }) => reply(async () => formatLabels(await api.setLabels(thread_id as ThreadId, labels))),
     );
+    server.registerTool(
+      'post_run_card',
+      {
+        description:
+          'Propose a skill that only the Owner may start, such as /pstack:poteto-mode, in a Run card in your own Thread. ' +
+          'The Owner reads the card, may edit the brief, and runs it with a click or by replying yes. You cannot start such a skill yourself. ' +
+          'Write the brief from the grilling, with the paths of the docs it produced, then stop and wait. ' +
+          'A newer card replaces an older one that is still waiting.',
+        inputSchema: {
+          command: z.string().describe('The slash command with no arguments, such as /pstack:poteto-mode.'),
+          brief: z.string().min(1).describe('What the skill should do, with the paths of the docs. It becomes the command\'s arguments.'),
+          fresh_session: z
+            .boolean()
+            .optional()
+            .describe('Start the run in a Fresh session in the same Thread folder, so it begins with the brief and not this conversation. Default true.'),
+        },
+      },
+      ({ command, brief, fresh_session }) =>
+        reply(async () => {
+          const selfId = await api.callerId();
+          const me = (await api.board()).agents.find((agent) => agent.id === selfId);
+          if (!me) throw new BoardApiError('This Agent is not on the Board.');
+          const card = await api.postRunCard(me.threadId, { command, brief, freshSession: fresh_session ?? true });
+          return `Posted a Run card for ${command} in your Thread (message ${card.id}). The Owner decides whether it runs. Stop here and wait.`;
+        }),
+    );
     if (taskTools) registerTaskTools(server, api);
   }
 

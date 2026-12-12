@@ -168,3 +168,47 @@
     animation: none;
   }
 }
+
+/* A Run card: a skill only the Owner may start, shown as a box in the Thread. */
+.run-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.run-card-command {
+  align-self: flex-start;
+  font-family: var(--font-mono);
+  background: var(--code-bg);
+  padding: 0 var(--space-1);
+}
+
+.run-card-brief {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+textarea.run-card-brief {
+  width: 100%;
+  resize: vertical;
+}
+
+.run-card-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.run-card-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.run-card[data-state='dismissed'],
+.run-card[data-state='replaced'],
+.run-card[data-state='expired'] {
+  color: var(--muted);
+}

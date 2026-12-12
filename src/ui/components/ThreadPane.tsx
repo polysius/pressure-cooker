@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Agent, Thread } from '../../core/model';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
+import { REPLY_PLACEHOLDER_WITH_CARD, waitingRunCardId } from '../board/runCard';
 import { agentOfThread } from '../board/state';
 import { workingIndicatorFor } from '../board/workingIndicator';
 import { Composer } from './Composer';
@@ -15,7 +16,8 @@ interface ThreadPaneProps {
 }
 
 /** What the reply box says: how to start an Agent in a Note, and what a reply does to an Ended Agent. */
-function replyPlaceholder(thread: Thread, agent: Agent | undefined): string {
+function replyPlaceholder(thread: Thread, agent: Agent | undefined, cardWaiting: boolean): string {
+  if (cardWaiting) return REPLY_PLACEHOLDER_WITH_CARD;
   if (thread.kind === 'note') return 'Write @janko to start an Agent here.';
   if (agent?.status === 'ended') return `Reply to wake @${agent.name}. It is Ended, and a reply starts it again.`;
   return 'Reply';
@@ -62,10 +64,11 @@ export function ThreadPane({ threadId, onCollapse }: ThreadPaneProps) {
   }
 
   const agent = agentOfThread(thread, state.agents);
-  const placeholder = replyPlaceholder(thread, agent);
+  const waitingCardId = waitingRunCardId(entry.items);
+  const placeholder = replyPlaceholder(thread, agent, waitingCardId !== null);
 
   const reply = async (markdown: string) => {
-    const message = await api.postMessage(thread.id, markdown);
+    const message = await api.postMessage(thread.id, markdown, waitingCardId ?? undefined);
     dispatch({ type: 'adopt', event: { type: 'message', message } });
   };
 

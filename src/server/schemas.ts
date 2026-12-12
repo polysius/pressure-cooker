@@ -23,7 +23,7 @@ export const createThreadBody = z
   })
   .strict();
 
-export const postMessageBody = z.object({ markdown: notBlank }).strict();
+export const postMessageBody = z.object({ markdown: notBlank, runCardId: z.string().optional() }).strict();
 
 export const labelsPatchBody = z.record(nonEmpty, z.string().nullable());
 
@@ -99,3 +99,9 @@ export const eventsQuery = z.object({
 export const eventsWsQuery = z.object({ since: eventsQuery.shape.since });
 
 export const pickFolderBody = z.object({ title: nonEmpty.optional(), defaultPath: nonEmpty.optional() }).strict();
+
+/** An Agent proposes a skill only the Owner may start (ADR 0007). The Board checks the command and the brief. */
+export const postRunCardBody = z.object({ command: z.string(), brief: z.string(), freshSession: z.boolean().optional() }).strict();
+
+/** The Owner's edits to a waiting Run card. Left out, a field keeps what the card holds. */
+export const runCardEditBody = z.object({ brief: z.string().optional(), freshSession: z.boolean().optional() }).strict();

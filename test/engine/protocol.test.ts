@@ -171,6 +171,15 @@ describe('matching an echo to the Message it reads', () => {
     expect(echoMatches(written, echo)).toBe(true);
   });
 
+  test('a command whose arguments span several lines, with blank lines, indents and escapes, matches its markup echo', () => {
+    const written = '/pstack:poteto-mode Build it.\n\nDocs:\n  - docs/a.md\n- a < b & "c"\n';
+    const echo = (args: string) => `<command-message>pstack:poteto-mode</command-message>\n<command-name>/pstack:poteto-mode</command-name>\n<command-args>${args}</command-args>`;
+    expect(echoMatches(written, echo('Build it.\n\nDocs:\n  - docs/a.md\n- a &lt; b &amp; &quot;c&quot;'))).toBe(true);
+    // The markup may be re-wrapped or use CRLF, since a line break and a space are the same to the match.
+    expect(echoMatches(written, echo('Build it.\r\nDocs:\r\n- docs/a.md\r\n- a &lt; b &amp; &quot;c&quot;'))).toBe(true);
+    expect(echoMatches(written, echo('Build it.\n\nDocs:\n- docs/b.md\n- a &lt; b &amp; &quot;c&quot;'))).toBe(false);
+  });
+
   test('plain and multi-line text match as written, as the recordings show', () => {
     const header = '[Pressure Cooker] Agent ada wrote in Task "Fix it" (thread th_1, #build):\n\nPlease say ACK.';
     expect(echoMatches(header, header)).toBe(true);
@@ -188,6 +197,18 @@ describe('matching an echo to the Message it reads', () => {
     expect(echoMatches('/fix a < b > c & "d" \'e\'', echo('a &lt; b &gt; c &amp; &quot;d&quot; &#39;e&#x27;'))).toBe(true);
     expect(echoMatches('/fix &lt;', echo('&amp;lt;'))).toBe(true);
     expect(echoMatches('/fix <', echo('&amp;lt;'))).toBe(false);
+  });
+
+  test('arguments with & or < match whether or not claude escaped them', () => {
+    const echo = (args: string) => `<command-message>fix</command-message>\n<command-name>/fix</command-name>\n<command-args>${args}</command-args>`;
+    // Written as the literal text `&amp;`, echoed as is, or escaped once more.
+    expect(echoMatches('/fix a &amp; b', echo('a &amp; b'))).toBe(true);
+    expect(echoMatches('/fix a &amp; b', echo('a &amp;amp; b'))).toBe(true);
+    expect(echoMatches('/fix a &lt; b', echo('a &lt; b'))).toBe(true);
+    expect(echoMatches('/fix a &lt; b', echo('a &amp;lt; b'))).toBe(true);
+    // The unescaped echo of a plain `&` and `<` still matches, and a different text does not.
+    expect(echoMatches('/fix a & b < c', echo('a & b < c'))).toBe(true);
+    expect(echoMatches('/fix a &amp; b', echo('a &amp; c'))).toBe(false);
   });
 
   test('plain text matches across CRLF and LF line endings', () => {

@@ -93,11 +93,33 @@ export type Thread = {
  * What a Message carries. Only `text` is a Message in the glossary's sense and only `text` is ever Delivered.
  * `tool` is one tool call an Agent made, shown collapsed in its Thread; its output arrives later.
  * `notice` is a one-line Notice from Pressure Cooker, such as a status change. It is not called `note`, because a Note is a Thread.
+ * `run-card` is a Run card: @janko proposes a skill only the Owner may start, and it runs only on the Owner's word (ADR 0007).
  */
 export type MessageBody =
   | { kind: 'text'; markdown: string }
   | { kind: 'tool'; toolUseId: string; name: string; input: unknown; output: string | null; isError: boolean }
-  | { kind: 'notice'; text: string };
+  | { kind: 'notice'; text: string }
+  | RunCard;
+
+/**
+ * Where a Run card stands. Only a `waiting` card can be run, edited or dismissed, and a Thread has at most one.
+ * `replaced` means a newer card from the same Thread took its place.
+ * `expired` means the session that posted it ended with a Fresh session.
+ */
+export type RunCardState = 'waiting' | 'ran' | 'dismissed' | 'replaced' | 'expired';
+
+export interface RunCard {
+  kind: 'run-card';
+  /** The slash command, such as `/pstack:poteto-mode`. One line, starting with `/`. */
+  command: string;
+  /** The brief @janko wrote, with the paths of the docs it produced. The Owner can edit it while the card waits. */
+  brief: string;
+  /** Run it as the first Message of a Fresh session in the same Thread folder, rather than in the current session. */
+  freshSession: boolean;
+  state: RunCardState;
+  /** The Owner Message the card posted when it ran. Null until then. */
+  ranMessageId: MessageId | null;
+}
 
 export interface Message {
   id: MessageId;

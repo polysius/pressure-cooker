@@ -287,7 +287,7 @@ describe('Guests', () => {
     const agentTools = (await agent.listTools()).tools.map((t) => t.name).sort();
 
     expect(guestTools).toEqual(['list_channels', 'list_threads', 'post', 'read_messages', 'reply', 'wait_for_messages']);
-    expect(agentTools).toEqual([...guestTools, 'set_labels'].sort());
+    expect(agentTools).toEqual([...guestTools, 'post_run_card', 'set_labels'].sort());
   });
 });
 

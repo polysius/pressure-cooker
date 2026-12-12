@@ -8,6 +8,7 @@ import type {
   Guest,
   Labels,
   Message,
+  MessageId,
   Seq,
   Settings,
   Thread,
@@ -76,13 +77,20 @@ export const api = {
   getThread: (id: ThreadId) => request<ThreadWithMessages>('GET', `/api/threads/${id}`),
   createThread: (channelId: ChannelId, markdown: string, { model, effort }: AgentChoice) =>
     request<ThreadWithMessages>('POST', '/api/threads', { channelId, markdown, model, effort }),
-  postMessage: (threadId: ThreadId, markdown: string) =>
-    request<Message>('POST', `/api/threads/${threadId}/messages`, { markdown }),
+  postMessage: (threadId: ThreadId, markdown: string, runCardId?: MessageId) =>
+    request<Message>('POST', `/api/threads/${threadId}/messages`, runCardId === undefined ? { markdown } : { markdown, runCardId }),
   /** The Folder names in a Channel's folder, for the composer's @ list. */
   listFolders: async (channelId: ChannelId) =>
     (await request<{ folders: string[] }>('GET', `/api/channels/${channelId}/folders`)).folders,
   /** Ends the Thread's Agent and starts a new one in the same folder. */
   freshSession: (threadId: ThreadId) => request<Thread>('POST', `/api/threads/${threadId}/fresh-session`, {}),
+  /** Saves the Owner's edits to a waiting Run card. */
+  editRunCard: (messageId: MessageId, edit: { brief?: string; freshSession?: boolean }) =>
+    request<Message>('PATCH', `/api/messages/${messageId}/run-card`, edit),
+  /** Runs a waiting Run card with the values on screen. Answers with the Message the card posted. */
+  runRunCard: (messageId: MessageId, values: { brief: string; freshSession: boolean }) =>
+    request<Message>('POST', `/api/messages/${messageId}/run-card/run`, values),
+  dismissRunCard: (messageId: MessageId) => request<unknown>('POST', `/api/messages/${messageId}/run-card/dismiss`, {}),
   /** A `null` value removes the key. */
   patchLabels: (threadId: ThreadId, patch: Record<string, string | null>) =>
     request<Labels>('PATCH', `/api/threads/${threadId}/labels`, patch),
