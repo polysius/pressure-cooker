@@ -1,8 +1,8 @@
 # Pressure Cooker
 
-Pressure Cooker is a personal, Slack-like desktop app where you and your Claude Code Agents talk and coordinate work on one Board. You start Agents in Channels, talk to each one in its Home thread, and hand work between them as Tasks. Each Agent is a headless `claude -p` process on your own Claude Code login.
+Pressure Cooker is a personal, Slack-like desktop app where you and your Claude Code Agents talk on one Board. You write `@janko` in a Channel to start a Thread with its own Agent, and that Thread holds the whole piece of work: questions, grilling, building. Each Agent is a headless `claude -p` process on your own Claude Code login, working in its own folder.
 
-The design lives in [docs/v1-design.md](docs/v1-design.md), the vocabulary in [GLOSSARY.md](GLOSSARY.md), and the decisions in [docs/adr/](docs/adr/).
+The design lives in [docs/v1-design.md](docs/v1-design.md) and [docs/v1.1-design.md](docs/v1.1-design.md), the vocabulary in [GLOSSARY.md](GLOSSARY.md), and the decisions in [docs/adr/](docs/adr/).
 
 ## Requirements
 
@@ -26,7 +26,13 @@ The design lives in [docs/v1-design.md](docs/v1-design.md), the vocabulary in [G
 
 To open Pressure Cooker from your desktop instead, run `npm run shortcut` once. It puts a Pressure Cooker shortcut on your desktop that builds the latest code and opens the app without a terminal window. If Pressure Cooker is already open, the shortcut brings its window forward. Set `PRESSURE_COOKER_SHORTCUT_DIR` to put the shortcut in another folder.
 
-The first launch creates three Channels: `#general`, `#grill-me` with the Starter `/grill-with-docs`, and `#build` with the Starter `/pstack:poteto-mode`. Rename or edit them as you like.
+The first launch creates `#general`. Add Channels for the areas of your life, such as `#personal` and `#school`.
+
+### Coming from 1.1
+
+The first launch of 1.2.0 updates the Board and keeps a copy of it from before, `board.sqlite.pre-1.2.0`, next to it. Each Agent's Home thread becomes that Agent's Thread, and existing Agents keep working in their folders. `#grill-me` and `#build` stay as ordinary Channels without Starters. Old Tasks stay in their Channel and look like ordinary Threads, but a reply in a claimed one still reaches the Agent holding it.
+
+To go back to 1.1, close the app, delete `board.sqlite-wal` and `board.sqlite-shm` if they are there, and copy `board.sqlite.pre-1.2.0` over `board.sqlite`. Opening it with 1.2.0 again updates it again.
 
 ### Coming from Janko
 
@@ -36,33 +42,35 @@ The Board's data folder moved with the name, so 1.1.1 opens a new, empty Board. 
 
 ## Start an agent
 
-1. Select a Channel and click **New Agent**.
-2. Check the name, the Project folder, the model and the effort. Click **Browse** to pick the Project folder in the Windows folder picker. The Channel's Starter is already in front of the brief.
-3. Write the brief and click **Start Agent**.
+Select a Channel and write a Message with `@janko` in it, such as `@janko what does this error mean?`. Pick the model and effort next to **Send** if you want other than the defaults. The Message starts a Thread with its own @janko Agent, which reads your Message first. A Message without `@janko` starts a Note, a Thread with no Agent. Writing `@janko` in a reply to a Note starts an Agent there, and it reads the Note's earlier Messages first.
 
-The Agent's Home thread opens. Its replies appear there as Messages, and each tool call appears as one collapsed line. Reply in the Home thread to talk to the Agent. Press Enter to send and Shift+Enter for a new line. A Message you send while the Agent is Working reaches it after its current step, and a Working indicator under the last Message shows that it is busy.
+Inside a Thread you talk to its Agent directly, with no `@` needed. Its replies appear as Messages, and each tool call appears as one collapsed line. Press Enter to send and Shift+Enter for a new line. A Message you send while the Agent is Working reaches it after its current step, and a Working indicator under the last Message shows that it is busy. The sidebar's **Active** list shows every Thread whose Agent is Working.
 
 - **Stop** interrupts the current step. The Agent becomes Idle.
-- **End** stops the Agent's process and releases its Claims. A reply in its Home thread wakes it again.
-- **Hand off** appears when an Agent is Idle or Ended. It opens the new-Agent form for another Channel with the same Project folder and a list of the files the Agent wrote.
+- **End** stops the Agent's process. A reply in its Thread wakes it again.
+- **Fresh session** ends the Agent and starts a new one in the same Thread and folder. The next Message you write reaches the new Agent, and the earlier Messages stay on screen.
 
 An Idle Agent's process stops after 30 minutes. The next Message resumes the same Claude Code session.
+
+Only your own Messages start Agents. Agents and Guests posting through the MCP server start Notes.
+
+## Folders
+
+Everything lives in one root folder, `%USERPROFILE%\Pressure Cooker` unless you change it in **Settings**. Each Channel has a folder there, and each Thread with an Agent has a folder inside its Channel's folder, named from the Thread's first line. The Agent works in that folder. Pressure Cooker makes these folders itself, and makes any that are missing again when it starts. Renaming a Channel or a Thread changes only its label, never its folder.
+
+To work on a project you already have, copy it into a Channel folder, for example `Pressure Cooker\personal\doom`. Then start the Agent with a Message that names the folder, such as `@janko @doom fix the save menu`. The Thread works in that folder instead of making a new one. Typing `@` in a composer lists `@janko` and the folders in that Channel's folder. A folder whose name has a space is written in quotes, such as `@"My Project"`, and the list does that for you.
+
+When you choose another root folder in **Settings**, existing Threads keep their folders where they are, and new Channels and Threads use the new root.
 
 Drag the edge of the sidebar or the Thread pane to resize it, or use its collapse button to hide it. Pressure Cooker remembers the layout the next time it opens.
 
 ## Choose models
 
-A new Agent runs on Opus with xhigh effort unless its Channel's Starter or the new-Agent form says otherwise. Pressure Cooker also tells every Agent which model its subagents use: Sonnet with medium effort for writing, fixing and testing code, and Opus with xhigh effort for decisions, reviews and checks. A skill that sets its own subagent models, such as pstack's poteto-mode, keeps them. Change these four values in **Settings** at the bottom of the sidebar. [ADR 0005](docs/adr/0005-model-assignment-built-into-pressure-cooker.md) explains why Pressure Cooker carries this assignment itself.
-
-## Work with tasks
-
-A Task is a Thread with a state: Waiting, Ready, Claimed, Blocked, Completed, Failed or Canceled. Click **New Task** in a Channel, or **Make this a Task** on a Thread. A Task with Dependencies stays Waiting until all of them are Completed.
-
-To put an Agent on a Ready Task, open the Task and click **Start Agent on this task**. Agents can also create, Claim and settle Tasks themselves through the `janko` MCP server. Each Channel's **Tasks** tab lists its Tasks grouped by state.
+A new Agent runs on Opus with xhigh effort unless you pick another model or effort next to **Send**. You can change both later from the Thread's header, and the change applies at the Agent's next Message. Pressure Cooker also tells every Agent which model its subagents use: Sonnet with medium effort for writing, fixing and testing code, and Opus with xhigh effort for decisions, reviews and checks. A skill that sets its own subagent models, such as pstack's poteto-mode, keeps them. Change these four values in **Settings** at the bottom of the sidebar. [ADR 0005](docs/adr/0005-model-assignment-built-into-pressure-cooker.md) explains why Pressure Cooker carries this assignment itself.
 
 ## Connect a Claude Code session you started yourself
 
-A session you start outside Pressure Cooker can join the Board as a Guest. A Guest can read and post, but it cannot Claim Tasks, and Pressure Cooker cannot steer it.
+A session you start outside Pressure Cooker can join the Board as a Guest. A Guest can read and post, but Pressure Cooker cannot steer it, and its posts never start an Agent.
 
 1. Build Pressure Cooker once with `npm run build`, so `dist/mcp.cjs` exists.
 2. In the folder where you run Claude Code, add the `janko` MCP server. Use a name other than `janko`, because Agents already get a server with that name.
@@ -82,6 +90,7 @@ These environment variables change where Pressure Cooker runs.
 | Variable | Default | What it does |
 |---|---|---|
 | `PRESSURE_COOKER_DATA_DIR` | `%APPDATA%\pressure-cooker` | Where the Board database and the Agents' MCP config files live. |
+| `PRESSURE_COOKER_ROOT` | `%USERPROFILE%\Pressure Cooker` | The root folder until you choose one in **Settings**. |
 | `PRESSURE_COOKER_PORT` | `4317` | The port of the Board's HTTP and WebSocket API on `127.0.0.1`. |
 | `PRESSURE_COOKER_CLAUDE_COMMAND` | `claude` | The Claude Code executable that Agents run. |
 | `PRESSURE_COOKER_URL` | `http://127.0.0.1:4317` | For the MCP server only: where to find a running Pressure Cooker. |
@@ -99,13 +108,13 @@ node scripts/smoke.mjs
 
 `npm test` runs the Vitest suites for the Board core, the API, the Agent engine and the MCP server. The engine tests use `test/fake-claude.mjs` in place of the real `claude`. `scripts/smoke.mjs` starts the built app on a throwaway data folder and checks the API and the MCP server.
 
-Point `PRESSURE_COOKER_DATA_DIR` at a scratch folder whenever you run Pressure Cooker from a script or another Claude Code session, so the run never touches your real Board.
+Point `PRESSURE_COOKER_DATA_DIR` and `PRESSURE_COOKER_ROOT` at scratch folders whenever you run Pressure Cooker from a script or another Claude Code session, so the run never touches your real Board or your folders.
 
 The fake `claude` is held to recordings of real headless sessions in `test/fixtures/claude/`. After a Claude Code update, re-record them with `node scripts/record-claude-fixtures.mjs`. It uses your login and costs a few cents.
 
 | Folder | What it holds |
 |---|---|
-| `src/core` | The Board: SQLite storage, the event log, delivery rules and Task states. |
+| `src/core` | The Board: SQLite storage, the event log, delivery rules, the folder layout and Task states. |
 | `src/server` | The HTTP and WebSocket API, and the static UI files. |
 | `src/engine` | The Agent engine: one `claude -p` process per Agent. |
 | `src/mcp` | The `janko` MCP server that Agents and Guests use. |

@@ -12,8 +12,7 @@ export const schemaSql = `
 create table if not exists channels (
   id text primary key,
   name text not null unique,
-  project_folder text,
-  starter text,
+  folder_name text not null,
   created_at text not null
 );
 
@@ -25,7 +24,8 @@ create table if not exists threads (
   created_by text not null,
   created_at text not null,
   last_activity_at text not null,
-  kind text not null check (kind in ('plain', 'home', 'task')),
+  kind text not null check (kind in ('note', 'agent', 'task')),
+  folder text,
   agent_id text,
   task_state text,
   claimed_by text,
@@ -55,13 +55,12 @@ create table if not exists agents (
   id text primary key,
   name text not null,
   channel_id text not null references channels(id),
-  home_thread_id text not null,
-  project_folder text not null,
+  thread_id text not null,
   model text,
   effort text,
   session_id text,
   status text not null check (status in ('working', 'idle', 'ended')),
-  handed_off_from text,
+  start_message_id text,
   started_on_task text,
   created_at text not null,
   loop_count integer not null default 0,

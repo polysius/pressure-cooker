@@ -6,10 +6,13 @@ export function authorName(state: BoardState, author: Author): string {
   switch (author.kind) {
     case 'owner':
       return 'You';
-    case 'janko':
+    case 'app':
       return 'Pressure Cooker';
     case 'agent':
-      return state.agents[author.agentId]?.name ?? 'Unknown Agent';
+      {
+      const agent = state.agents[author.agentId];
+      return agent ? `@${agent.name}` : 'Unknown Agent';
+    }
     case 'guest':
       return state.guests[author.guestId]?.name ?? 'Unknown Guest';
   }

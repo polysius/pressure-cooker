@@ -14,7 +14,7 @@ import {
 } from '../core/codec';
 import type { ChannelId, ThreadId } from '../core/model';
 
-const channelSchema = z.object({ id: channelIdSchema, name: z.string(), projectFolder: z.string().nullable() });
+const channelSchema = z.object({ id: channelIdSchema, name: z.string() });
 
 const threadSchema = z.object({
   id: threadIdSchema,
@@ -23,7 +23,7 @@ const threadSchema = z.object({
   labels: labelsSchema,
   createdBy: authorSchema,
   lastActivityAt: z.string(),
-  kind: z.enum(['plain', 'home', 'task']),
+  kind: z.enum(['note', 'agent', 'task']),
   /** Present when the Thread is a Task. */
   task: taskSchema.optional(),
 });
@@ -36,7 +36,7 @@ const messageSchema = z.object({
   createdAt: z.string(),
 });
 
-const agentSchema = z.object({ id: agentIdSchema, name: z.string() });
+const agentSchema = z.object({ id: agentIdSchema, name: z.string(), threadId: threadIdSchema });
 const guestSchema = z.object({ id: guestIdSchema, name: z.string() });
 
 const stateSchema = z.object({

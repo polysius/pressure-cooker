@@ -5,9 +5,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Board, PendingDelivery } from '../core/board';
-import type { Agent, AgentId, AgentStatus, Author, Effort, MessageId } from '../core/model';
+import type { Agent, AgentId, AgentStatus, Author, Effort, Message, MessageId, Thread } from '../core/model';
 import { ClaudeProcess, cleanClaudeEnv, type ClaudeCommand, type ExitInfo } from './claude-process';
-import { deliveryText } from './delivery-text';
+import { deliveryText, type TranscriptEntry } from './delivery-text';
 import { echoMatches, streamJsonArgs, type ClaudeOutput } from './protocol';
 import { buildSystemPrompt } from './system-prompt';
 
@@ -310,9 +310,10 @@ export class AgentRunner {
 
   private start(agent: Agent): Running | null {
     const channel = this.board.getChannel(agent.channelId);
-    if (!channel) return null;
-    if (!isDirectory(agent.projectFolder)) {
-      this.postNote(agent, `${agent.name} cannot start because its Project folder does not exist: ${agent.projectFolder}`);
+    const thread = this.board.getThread(agent.threadId);
+    if (!channel || thread?.kind !== 'agent') return null;
+    if (!isDirectory(thread.folder)) {
+      this.postNote(agent, `@${agent.name} cannot start because its folder does not exist: ${thread.folder}`);
       return null;
     }
 
@@ -321,7 +322,7 @@ export class AgentRunner {
       '--permission-mode',
       'bypassPermissions',
       '--append-system-prompt',
-      buildSystemPrompt(agent, channel, this.board.getSettings()),
+      buildSystemPrompt(agent, thread, channel, this.board.getSettings()),
       '--mcp-config',
       this.writeMcpConfig(agent),
       ...(agent.model ? ['--model', agent.model] : []),
@@ -331,7 +332,7 @@ export class AgentRunner {
     const child: ClaudeProcess = new ClaudeProcess({
       claude: this.launch.claude,
       args,
-      cwd: agent.projectFolder,
+      cwd: thread.folder,
       env: cleanClaudeEnv(this.launch.baseEnv),
       onOutput: (output) => this.onOutput(child, output),
       onExit: (info) => this.onExit(child, info),
@@ -389,7 +390,9 @@ export class AgentRunner {
         channel,
         author: message.author,
         authorName: this.nameOf(message.author),
+        authorThread: this.threadOfAuthor(message.author),
         markdown: message.body.markdown,
+        ...(message.id === agent.startMessageId ? { earlier: this.transcriptBefore(message) } : {}),
       });
       phase.process.send(text);
       phase.facts.unread.push({ messageId: message.id, text, writes: 1 });
@@ -400,6 +403,23 @@ export class AgentRunner {
     // gets the whole wait again. If no turn ever comes, the wait ends in a re-send and then in giving up.
     if (phase.ready && !phase.facts.turnInFlight) this.armRedeliverTimer(phase);
     this.factsChanged(phase);
+  }
+
+  /** The Thread an Agent author belongs to. Every Agent is called @janko, so Deliveries name the Thread instead. */
+  private threadOfAuthor(author: Author): Thread | null {
+    if (author.kind !== 'agent') return null;
+    const agent = this.board.getAgent(author.agentId);
+    return agent ? this.board.getThread(agent.threadId) : null;
+  }
+
+  /** The text Messages of the Thread before `message`: what a Note held before the reply that started this Agent. */
+  private transcriptBefore(message: Message): TranscriptEntry[] {
+    const earlier: TranscriptEntry[] = [];
+    for (const other of this.board.listMessages(message.threadId)) {
+      if (other.id === message.id) break;
+      if (other.body.kind === 'text') earlier.push({ author: other.author, authorName: this.nameOf(other.author), markdown: other.body.markdown });
+    }
+    return earlier;
   }
 
   private nameOf(author: Author): string {
@@ -434,14 +454,14 @@ export class AgentRunner {
         break;
       case 'text':
         this.board.postMessage({
-          threadId: agent.homeThreadId,
+          threadId: agent.threadId,
           author: { kind: 'agent', agentId: agent.id },
           body: { kind: 'text', markdown: output.text },
         });
         break;
       case 'tool-use': {
         const message = this.board.postMessage({
-          threadId: agent.homeThreadId,
+          threadId: agent.threadId,
           author: { kind: 'agent', agentId: agent.id },
           body: { kind: 'tool', toolUseId: output.toolUseId, name: output.name, input: output.input, output: null, isError: false },
         });
@@ -715,6 +735,6 @@ export class AgentRunner {
   }
 
   private postNote(agent: Agent, text: string): void {
-    this.board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'janko' }, body: { kind: 'note', text } });
+    this.board.postMessage({ threadId: agent.threadId, author: { kind: 'app' }, body: { kind: 'notice', text } });
   }
 }

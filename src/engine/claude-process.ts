@@ -19,7 +19,7 @@ export interface ExitInfo {
   stderrTail: string;
 }
 
-/** Enough to show why a process failed without filling a Home thread. */
+/** Enough to show why a process failed without filling a Thread. */
 const STDERR_TAIL_LINES = 20;
 /** After a process exits, how long to wait for the rest of its stderr to be read. */
 const STDERR_DRAIN_MS = 250;

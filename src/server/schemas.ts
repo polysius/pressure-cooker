@@ -1,26 +1,15 @@
 // Every request body and query is parsed here, at the boundary, before it reaches the Board.
 import { z } from 'zod';
-import { agentIdSchema, channelIdSchema, effortSchema, labelsSchema, settingsSchema, starterSchema, threadIdSchema } from '../core/codec';
+import { agentIdSchema, channelIdSchema, effortSchema, labelsSchema, settingsSchema, threadIdSchema } from '../core/codec';
 import { taskStates } from '../core/tasks';
 
 const nonEmpty = z.string().trim().min(1);
 const notBlank = z.string().refine((text) => text.trim().length > 0, 'must not be blank');
 
-export const createChannelBody = z
-  .object({
-    name: nonEmpty,
-    projectFolder: z.string().nullable().optional(),
-    starter: starterSchema.nullable().optional(),
-  })
-  .strict();
+export const createChannelBody = z.object({ name: nonEmpty }).strict();
 
-export const updateChannelBody = z
-  .object({
-    name: nonEmpty.optional(),
-    projectFolder: z.string().nullable().optional(),
-    starter: starterSchema.nullable().optional(),
-  })
-  .strict();
+/** Renaming changes the label only. The Channel's folder keeps its name. */
+export const updateChannelBody = z.object({ name: nonEmpty }).strict();
 
 export const createThreadBody = z
   .object({
@@ -28,6 +17,9 @@ export const createThreadBody = z
     markdown: notBlank,
     title: nonEmpty.optional(),
     labels: labelsSchema.optional(),
+    /** Used only when the Message starts an Agent. Left out, they come from Settings. Null is Claude Code's default. */
+    model: nonEmpty.nullable().optional(),
+    effort: effortSchema.nullable().optional(),
   })
   .strict();
 
@@ -38,22 +30,6 @@ export const labelsPatchBody = z.record(nonEmpty, z.string().nullable());
 export const registerGuestBody = z.object({ name: nonEmpty }).strict();
 
 export const settingsPatchBody = settingsSchema.partial().strict();
-
-export const createAgentBody = z
-  .object({
-    name: nonEmpty,
-    channelId: channelIdSchema,
-    projectFolder: nonEmpty.optional(),
-    brief: nonEmpty,
-    /** Left out, the model comes from the Channel's Starter, then the default settings. Null is Claude Code's default. */
-    model: nonEmpty.nullable().optional(),
-    effort: effortSchema.nullable().optional(),
-    /** "Start Agent on this task": the new Agent claims this Task. */
-    startedOnTask: threadIdSchema.optional(),
-    /** Hand off: the finished Agent this one continues from. Its Home thread notes it. */
-    handedOffFrom: agentIdSchema.optional(),
-  })
-  .strict();
 
 /** A null model or effort means Claude Code's default. At least one of the two must be given. */
 export const patchAgentBody = z

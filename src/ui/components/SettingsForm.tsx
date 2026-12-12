@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { defaultSettings, type Settings } from '../../core/model';
 import { api, describeError } from '../board/api';
+import { changedSettings } from '../board/settings';
 import { useBoard } from '../board/BoardProvider';
 import { Dialog } from './Dialog';
 import { EffortSelect } from './EffortSelect';
+import { FolderField } from './FolderField';
 
 interface SettingsFormProps {
   onClose: () => void;
@@ -12,7 +14,7 @@ interface SettingsFormProps {
 /** The Board's settings: the model assignment for Agents and their subagents, and the two limits. */
 export function SettingsForm({ onClose }: SettingsFormProps) {
   const { state, dispatch } = useBoard();
-  const [values, setValues] = useState<Settings>(state.settings ?? defaultSettings);
+  const [values, setValues] = useState<Settings>(state.settings ?? { ...defaultSettings, rootFolder: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,7 +26,8 @@ export function SettingsForm({ onClose }: SettingsFormProps) {
     setSaving(true);
     setError(null);
     try {
-      const saved = await api.updateSettings(values);
+      // Only what the Owner changed is sent, so saving never stores the default root folder as a choice.
+      const saved = await api.updateSettings(changedSettings(state.settings, values));
       dispatch({ type: 'adopt', event: { type: 'settings', settings: saved } });
       onClose();
     } catch (failure) {
@@ -36,8 +39,11 @@ export function SettingsForm({ onClose }: SettingsFormProps) {
   return (
     <Dialog title="Settings" onClose={onClose}>
       <form className="form" onSubmit={(event) => void submit(event)}>
+        <FolderField label="Root folder" value={values.rootFolder} onChange={(folder) => set('rootFolder', folder)} placeholder="C:\Users\you\Pressure Cooker">
+          <p className="hint">Existing Threads keep their folders. New Channels and Threads use the new root.</p>
+        </FolderField>
         <p className="hint">
-          A new Agent runs on the default model and effort unless its Channel's Starter or the form says otherwise.
+          A new Agent runs on the default model and effort unless the Channel composer says otherwise.
           Agents are told to run the subagents that write or check code on the coding pair.
         </p>
         <div className="form-row">

@@ -1,11 +1,8 @@
 import { useState } from 'react';
 import type { Agent, Channel } from '../../core/model';
-import { handOffBody, handOffTarget } from '../board/briefs';
 import { api, describeError } from '../board/api';
 import { useBoard } from '../board/BoardProvider';
 import { channelLabel } from '../board/names';
-import { sortedChannels } from '../board/state';
-import type { AgentPrefill } from './NewAgentForm';
 import { DEFAULT_EFFORT, EffortSelect, effortFromChoice, type EffortChoice } from './EffortSelect';
 import { agentStatusText } from '../board/agentStatus';
 import { modelChoiceFromModel, modelFromChoice, sameModelChoice, type ModelChoice } from '../board/modelChoice';
@@ -16,12 +13,12 @@ interface AgentControlsProps {
   agent: Agent;
   channel: Channel | undefined;
   heldDeliveries: number;
-  onHandOff: (prefill: AgentPrefill) => void;
+  /** The Thread folder the Agent works in. */
+  folder: string;
 }
 
-/** The Home thread header's Agent half: status, model, effort, Project folder, Channel, Stop, End, Hand off. */
-export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: AgentControlsProps) {
-  const { state } = useBoard();
+/** The Agent Thread header's Agent half: status, model, effort, folder, Channel, Stop, End, Fresh session. */
+export function AgentControls({ agent, channel, folder, heldDeliveries }: AgentControlsProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -37,17 +34,10 @@ export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: Age
     }
   };
 
-  // The files come from the server, which has the Agent's tool calls, so the form opens once they are known.
-  const handOff = async () => {
-    if (!channel) return;
-    const info = await api.getHandOff(agent.id);
-    const target = handOffTarget(sortedChannels(state), channel);
-    onHandOff({
-      channelId: target.id,
-      brief: handOffBody(agent.name, channel, info.files),
-      projectFolder: info.projectFolder,
-      handedOffFrom: agent.id,
-    });
+  const freshSession = async () => {
+    if (!window.confirm('End this Agent and start a fresh one in the same folder?')) return;
+    // The Thread and the new Agent arrive over the event stream.
+    await api.freshSession(agent.threadId);
   };
 
   return (
@@ -61,8 +51,8 @@ export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: Age
         <dd>{agent.model ?? 'Claude Code default'}</dd>
         <dt>Effort</dt>
         <dd>{agent.effort ?? 'Claude Code default'}</dd>
-        <dt>Project folder</dt>
-        <dd>{agent.projectFolder}</dd>
+        <dt>Folder</dt>
+        <dd>{folder}</dd>
         <dt>Channel</dt>
         <dd>{channel ? channelLabel(channel.name) : 'Unknown'}</dd>
       </dl>
@@ -74,9 +64,7 @@ export function AgentControls({ agent, channel, heldDeliveries, onHandOff }: Age
         {agent.status !== 'ended' && (
           <button type="button" disabled={busy} onClick={() => void run(() => api.endAgent(agent.id))}>End</button>
         )}
-        {agent.status !== 'working' && channel && (
-          <button type="button" disabled={busy} onClick={() => void run(handOff)}>Hand off</button>
-        )}
+        <button type="button" disabled={busy} onClick={() => void run(freshSession)}>Fresh session</button>
         <ModelPicker key={`${agent.model}/${agent.effort}`} agent={agent} busy={busy} run={run} />
       </div>
 

@@ -1,9 +1,12 @@
 // The board core: every Channel, Thread, Message, Agent, Guest and setting, plus the one ordered event log.
 // Every mutation runs in one transaction that also appends its events. Subscribers hear about them after commit.
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { settingsSchema } from './codec';
 import { decideDelivery, deliveryTargetId } from './delivery';
+import { folderNameFrom, uniqueFolderName } from './folders';
 import type {
   Agent,
   AgentId,
@@ -23,13 +26,12 @@ import type {
   MessageId,
   Seq,
   Settings,
-  Starter,
   TaskState,
   TaskStatus,
   Thread,
   ThreadId,
 } from './model';
-import { defaultSettings } from './model';
+import { AGENT_NAME, defaultSettings } from './model';
 import {
   agentFromRow,
   channelFromRow,
@@ -73,14 +75,43 @@ export interface PendingDelivery {
   message: Message;
 }
 
-export interface CreateAgentInput {
-  name: string;
-  channelId: ChannelId;
-  projectFolder: string;
+export type AgentThread = Extract<Thread, { kind: 'agent' }>;
+
+/** The model and effort a new Agent runs on, and the Thread folder it works in. */
+interface AgentStart {
+  /** The absolute path of the Thread folder. The caller makes it (see FolderStore) before the Agent starts. */
+  folder: string;
   model: string | null;
   effort: Effort | null;
-  handedOffFrom?: AgentId | undefined;
+  /** AGENT_NAME unless given. Only the Task code and its tests tell Agents apart by name. */
+  name?: string | undefined;
+  /** The Task this Agent is started on. The Board Claims it for the Agent in the same transaction. */
   startedOnTask?: ThreadId | undefined;
+}
+
+/** The Owner's Message that starts an Agent in a new Thread. */
+export interface CreateAgentThreadInput extends AgentStart {
+  channelId: ChannelId;
+  markdown: string;
+  title?: string | undefined;
+}
+
+/** The Owner's reply that starts an Agent in a Note. */
+export interface StartAgentInNoteInput extends AgentStart {
+  threadId: ThreadId;
+  markdown: string;
+}
+
+/** What starting an Agent changed. `message` is the Owner's Message that started it. */
+export interface StartedAgent {
+  thread: AgentThread;
+  agent: Agent;
+  message: Message;
+}
+
+export interface OpenBoardOptions {
+  /** The root folder Settings falls back to when the Owner has not chosen one. Required, so no caller makes one by accident. */
+  defaultRootFolder: string;
 }
 
 export interface CreateThreadInput {
@@ -129,8 +160,8 @@ export type TaskThread = Extract<Thread, { kind: 'task' }>;
 
 /** How a new thread row is stored. A Task also starts with its state, Assignee and Dependencies. */
 type NewThreadKind =
-  | { kind: 'plain' }
-  | { kind: 'home'; agentId: AgentId }
+  | { kind: 'note' }
+  | { kind: 'agent'; agentId: AgentId; folder: string }
   | { kind: 'task'; status: TaskStatus; assignee: AgentId | null; dependsOn: readonly ThreadId[] };
 
 export type EventListener = (event: LoggedEvent) => void;
@@ -139,12 +170,8 @@ const TITLE_LIMIT = 80;
 
 const DEFAULT_CHANNELS_SEEDED = 'default_channels_seeded';
 
-/** The Channels of the Owner's workflow: grill an idea into docs, then Hand off to build it. */
-const defaultChannels: readonly { name: string; starter: Starter | null }[] = [
-  { name: 'general', starter: null },
-  { name: 'grill-me', starter: { command: '/grill-with-docs', model: null, effort: null } },
-  { name: 'build', starter: { command: '/pstack:poteto-mode', model: null, effort: null } },
-];
+/** A new Board starts with this Channel. The Owner adds the rest. */
+const defaultChannelNames: readonly string[] = ['general'];
 
 function newId(prefix: 'ch' | 'th' | 'msg' | 'ag' | 'gu'): string {
   return `${prefix}_${randomBytes(8).toString('base64url')}`;
@@ -192,6 +219,148 @@ function requireName(name: string, what: string): string {
   return trimmed;
 }
 
+/**
+ * Before 1.2.0 a Thread was `plain`, `home` or `task`. The old kind check is how a database from then is told apart,
+ * because the new schema's check names `note` and `agent` instead.
+ */
+function needsMigrationTo120(db: DatabaseSync): boolean {
+  const table = db.prepare("select sql from sqlite_master where type = 'table' and name = 'threads'").get();
+  return typeof table?.sql === 'string' && table.sql.includes("'home'");
+}
+
+const PRE_120_BACKUP_SUFFIX = '.pre-1.2.0';
+
+/**
+ * Turns a board made before 1.2.0 into the 1.2.0 shape, in one transaction, and leaves a copy of the old file first
+ * because the migration drops columns. It runs before `schemaSql`, whose `create table if not exists` would skip the
+ * old tables and then fail on an index naming a column they lack. Opening the result again finds nothing to do.
+ *
+ * SQLite cannot change a table's check constraint in place, so `threads`, `agents` and `channels` are rebuilt with the
+ * 12-step procedure from the SQLite docs. Foreign keys are switched off outside the transaction, because the pragma
+ * does nothing inside one, and `threads` is never renamed, so the other tables' references are not rewritten.
+ *
+ * The `events` table keeps its old JSON, with `home` Threads, `janko` authors and `note` Messages. A client replays only
+ * events after its snapshot, so an old shape is never sent to a running UI.
+ */
+function migrateTo120(db: DatabaseSync, file: string): void {
+  if (file !== ':memory:') {
+    const backup = file + PRE_120_BACKUP_SUFFIX;
+    fs.rmSync(backup, { force: true });
+    db.exec(`vacuum into '${backup.replaceAll("'", "''")}'`);
+  }
+  // A board from before effort or dropped Deliveries still has to be readable by the rebuilds below.
+  addMissingColumns(db);
+  allowDroppedDeliveries(db);
+
+  db.exec('pragma foreign_keys = off');
+  db.exec('begin');
+  try {
+    migrateChannels(db);
+    rebuildThreads(db);
+    rebuildAgents(db);
+    renameAuthorsAndNotices(db);
+    const broken = db.prepare('pragma foreign_key_check').all();
+    if (broken.length > 0) throw new Error(`The 1.2.0 migration left broken references: ${JSON.stringify(broken)}`);
+    db.exec('commit');
+  } catch (error) {
+    db.exec('rollback');
+    throw error;
+  } finally {
+    db.exec('pragma foreign_keys = on');
+  }
+}
+
+/** Every Channel gets a folder name, chosen in creation order so the oldest Channel keeps the plainest name. */
+function migrateChannels(db: DatabaseSync): void {
+  db.exec(`
+    create table channels_new (
+      id text primary key,
+      name text not null unique,
+      folder_name text not null,
+      created_at text not null
+    );`);
+  const taken: string[] = [];
+  const insert = db.prepare('insert into channels_new (id, name, folder_name, created_at) values (?, ?, ?, ?)');
+  for (const row of db.prepare('select id, name, created_at from channels order by rowid').all()) {
+    const folderName = uniqueFolderName(folderNameFrom(String(row.name)), taken);
+    taken.push(folderName);
+    insert.run(String(row.id), String(row.name), folderName, String(row.created_at));
+  }
+  db.exec('drop table channels; alter table channels_new rename to channels;');
+}
+
+// A drive path or a UNC share. A drive-relative `\\foo` is not one, though `path.isAbsolute` accepts it on Windows.
+function isFullPath(value: string): boolean {
+  // A share's server name can't start with . or ?, which would make it a device path such as \\.\pipe or \\?\.
+  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/.?][^\\/]*[\\/][^\\/]+/.test(value);
+}
+
+function rebuildThreads(db: DatabaseSync): void {
+  db.exec(`
+    create table threads_new (
+      id text primary key,
+      channel_id text not null references channels(id),
+      title text not null,
+      labels text not null,
+      created_by text not null,
+      created_at text not null,
+      last_activity_at text not null,
+      kind text not null check (kind in ('note', 'agent', 'task')),
+      folder text,
+      agent_id text,
+      task_state text,
+      claimed_by text,
+      blocked_reason text,
+      failed_reason text,
+      assignee text
+    );
+    insert into threads_new
+      select t.id, t.channel_id, t.title, t.labels, t.created_by, t.created_at, t.last_activity_at,
+             case when t.kind = 'plain' then 'note'
+                  when t.kind = 'home' and a.id is not null then 'agent'
+                  when t.kind = 'home' then 'note'
+                  else t.kind end,
+             case when t.kind = 'home' then a.project_folder end,
+             case when t.kind = 'home' and a.id is null then null else t.agent_id end, t.task_state, t.claimed_by, t.blocked_reason, t.failed_reason, t.assignee
+      from threads t left join agents a on a.id = t.agent_id order by t.rowid;
+    drop table threads;
+    alter table threads_new rename to threads;
+    create index if not exists threads_by_channel on threads(channel_id);`);
+}
+
+function rebuildAgents(db: DatabaseSync): void {
+  db.exec(`
+    create table agents_new (
+      id text primary key,
+      name text not null,
+      channel_id text not null references channels(id),
+      thread_id text not null,
+      model text,
+      effort text,
+      session_id text,
+      status text not null check (status in ('working', 'idle', 'ended')),
+      start_message_id text,
+      started_on_task text,
+      created_at text not null,
+      loop_count integer not null default 0,
+      background_tasks integer not null default 0
+    );
+    insert into agents_new
+      select id, '${AGENT_NAME}', channel_id, home_thread_id, model, effort, session_id, status, null, started_on_task,
+             created_at, loop_count, background_tasks
+      from agents order by rowid;
+    drop table agents;
+    alter table agents_new rename to agents;`);
+}
+
+/** The author `janko` is now `app` and the Message body `note` is now `notice`, in Messages and in who created a Thread. */
+function renameAuthorsAndNotices(db: DatabaseSync): void {
+  db.exec(`
+    update messages set author = '{"kind":"app"}' where json_extract(author, '$.kind') = 'janko';
+    update messages set body = json_set(body, '$.kind', 'notice') where json_extract(body, '$.kind') = 'note';
+    update threads set created_by = '{"kind":"app"}' where json_extract(created_by, '$.kind') = 'janko';`);
+}
+
 function addMissingColumns(db: DatabaseSync): void {
   for (const { table, column, type } of addedColumns) {
     const present = db.prepare(`pragma table_info(${table})`).all().some((info) => info.name === column);
@@ -221,14 +390,21 @@ function allowDroppedDeliveries(db: DatabaseSync): void {
   }
 }
 
-export function openBoard(path: string): Board {
-  const db = new DatabaseSync(path);
-  if (path !== ':memory:') db.exec('pragma journal_mode = wal');
-  db.exec('pragma foreign_keys = on');
-  db.exec(schemaSql);
-  addMissingColumns(db);
-  allowDroppedDeliveries(db);
-  return new Board(db);
+export function openBoard(file: string, options: OpenBoardOptions): Board {
+  const db = new DatabaseSync(file);
+  try {
+    if (file !== ':memory:') db.exec('pragma journal_mode = wal');
+    if (needsMigrationTo120(db)) migrateTo120(db, file);
+    db.exec('pragma foreign_keys = on');
+    db.exec(schemaSql);
+    addMissingColumns(db);
+    allowDroppedDeliveries(db);
+    return new Board(db, options.defaultRootFolder);
+  } catch (error) {
+    // A board that cannot be opened must not stay locked by this handle.
+    db.close();
+    throw error;
+  }
 }
 
 export class Board {
@@ -236,9 +412,11 @@ export class Board {
   private readonly listeners = new Set<EventListener>();
   /** Events appended by the transaction in progress. They are announced only after it commits. */
   private uncommitted: LoggedEvent[] = [];
+  private readonly defaultRootFolder: string;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, defaultRootFolder: string) {
     this.db = db;
+    this.defaultRootFolder = defaultRootFolder;
   }
 
   close(): void {
@@ -377,64 +555,55 @@ export class Board {
     for (const row of this.db.prepare('select key, value from settings').all()) {
       stored[String(row.key)] = JSON.parse(String(row.value));
     }
-    return settingsSchema.parse({ ...defaultSettings, ...stored });
+    return settingsSchema.parse({ ...defaultSettings, rootFolder: this.defaultRootFolder, ...stored });
   }
 
   // ---- channels ----
 
-  createChannel(input: { name: string; projectFolder?: string | null; starter?: Starter | null }): Channel {
-    return this.write(() => this.insertChannel(input));
+  /** The folder name is chosen here and never changes, so renaming the Channel later changes only its label. */
+  createChannel(input: { name: string }): Channel {
+    return this.write(() => this.insertChannel(input.name));
   }
 
-  private insertChannel(input: { name: string; projectFolder?: string | null; starter?: Starter | null }): Channel {
-    const name = this.requireFreeChannelName(input.name, null);
+  private insertChannel(rawName: string): Channel {
+    const name = this.requireFreeChannelName(rawName, null);
+    const taken = this.db.prepare('select folder_name from channels').all().map((row) => String(row.folder_name));
     const channel: Channel = {
       id: newId('ch') as ChannelId,
       name,
-      projectFolder: input.projectFolder ?? null,
-      starter: input.starter ?? null,
+      folderName: uniqueFolderName(folderNameFrom(name), taken),
       createdAt: new Date().toISOString(),
     };
     this.db
-      .prepare('insert into channels (id, name, project_folder, starter, created_at) values (?, ?, ?, ?, ?)')
-      .run(channel.id, channel.name, channel.projectFolder, channel.starter && JSON.stringify(channel.starter), channel.createdAt);
+      .prepare('insert into channels (id, name, folder_name, created_at) values (?, ?, ?, ?)')
+      .run(channel.id, channel.name, channel.folderName, channel.createdAt);
     this.append({ type: 'channel', channel });
     return channel;
   }
 
   /**
-   * Creates the default Channels the first time it runs on this Board, and does nothing after that.
-   * The flag lives in the Board, so renaming or editing a default Channel never brings it back.
+   * Creates the default Channel the first time it runs on this Board, and does nothing after that.
+   * The flag lives in the Board, so renaming the default Channel never brings it back.
    * A Channel whose name is already taken is skipped. Returns the Channels it created.
    */
   seedDefaultChannels(): Channel[] {
     return this.write(() => {
       if (this.db.prepare('select 1 from meta where key = ?').get(DEFAULT_CHANNELS_SEEDED)) return [];
       const created: Channel[] = [];
-      for (const spec of defaultChannels) {
-        const taken = this.db.prepare('select 1 from channels where name = ?').get(spec.name);
-        if (!taken) created.push(this.insertChannel(spec));
+      for (const name of defaultChannelNames) {
+        const taken = this.db.prepare('select 1 from channels where name = ?').get(name);
+        if (!taken) created.push(this.insertChannel(name));
       }
       this.db.prepare('insert into meta (key, value) values (?, ?)').run(DEFAULT_CHANNELS_SEEDED, 'true');
       return created;
     });
   }
 
-  updateChannel(
-    id: ChannelId,
-    patch: { name?: string | undefined; projectFolder?: string | null | undefined; starter?: Starter | null | undefined },
-  ): Channel {
+  /** Renames the label only. The folder name stays, because a folder renamed under a running session breaks it. */
+  updateChannel(id: ChannelId, patch: { name: string }): Channel {
     return this.write(() => {
-      const current = this.requireChannel(id);
-      const channel: Channel = {
-        ...current,
-        name: patch.name === undefined ? current.name : this.requireFreeChannelName(patch.name, id),
-        projectFolder: patch.projectFolder === undefined ? current.projectFolder : patch.projectFolder,
-        starter: patch.starter === undefined ? current.starter : patch.starter,
-      };
-      this.db
-        .prepare('update channels set name = ?, project_folder = ?, starter = ? where id = ?')
-        .run(channel.name, channel.projectFolder, channel.starter && JSON.stringify(channel.starter), id);
+      const channel: Channel = { ...this.requireChannel(id), name: this.requireFreeChannelName(patch.name, id) };
+      this.db.prepare('update channels set name = ? where id = ?').run(channel.name, id);
       this.append({ type: 'channel', channel });
       return channel;
     });
@@ -455,6 +624,7 @@ export class Board {
 
   // ---- threads and messages ----
 
+  /** Makes a Note: a Thread with no Agent. Whoever wrote it, nothing is delivered. */
   createThread(input: CreateThreadInput): Thread {
     return this.write(() => {
       this.requireChannel(input.channelId);
@@ -464,12 +634,127 @@ export class Board {
         title: input.title?.trim() || defaultTitle(input.markdown),
         labels: input.labels ?? {},
         createdBy: input.author,
-        type: { kind: 'plain' },
+        type: { kind: 'note' },
         now,
       });
       this.insertMessage(thread, input.author, { kind: 'text', markdown: input.markdown });
       return thread;
     });
+  }
+
+  /**
+   * One transaction makes the Thread, its Agent and the Owner's Message, whose Delivery starts the Agent.
+   * Its `startMessageId` is that Message, so the engine knows which one begins the session.
+   */
+  createAgentThread(input: CreateAgentThreadInput): StartedAgent {
+    return this.write(() => {
+      this.requireChannel(input.channelId);
+      const agentId = newId('ag') as AgentId;
+      const messageId = newId('msg') as MessageId;
+      const thread = this.insertThread({
+        channelId: input.channelId,
+        title: input.title?.trim() || defaultTitle(input.markdown),
+        labels: {},
+        createdBy: { kind: 'owner' },
+        type: { kind: 'agent', agentId, folder: input.folder },
+        now: new Date().toISOString(),
+      });
+      return this.startAgent(this.requireAgentThread(thread.id), { ...input, agentId, messageId });
+    });
+  }
+
+  /** One transaction turns a Note into an Agent's Thread. The reply that starts it joins the Note as its last Message. */
+  startAgentInNote(input: StartAgentInNoteInput): StartedAgent {
+    return this.write(() => {
+      const note = this.requireThread(input.threadId);
+      if (note.kind !== 'note') throw new BoardError('conflict', 'Only a Note can start an Agent. This Thread already has one or is a Task.');
+      const agentId = newId('ag') as AgentId;
+      const messageId = newId('msg') as MessageId;
+      this.db.prepare("update threads set kind = 'agent', agent_id = ?, folder = ? where id = ?").run(agentId, input.folder, note.id);
+      const thread = this.requireAgentThread(note.id);
+      const started = this.startAgent(thread, { ...input, channelId: note.channelId, agentId, messageId });
+      // A later Message than the Thread event inside startAgent, so the Thread is announced again with its new activity time.
+      return { ...started, thread: this.touchAgentThread(note.id, started.message.createdAt) };
+    });
+  }
+
+  /**
+   * Replaces the Thread's Agent with a new one, in the same Thread and folder, and posts a Notice. The route has already
+   * stopped the old process through the engine, so the old Agent may be Ended already. The new Agent waits for the
+   * Owner's next reply (`startMessageId` is null), and the earlier Messages stay in the Thread.
+   */
+  startFreshSession(threadId: ThreadId): { thread: AgentThread; agent: Agent } {
+    return this.write(() => {
+      const thread = this.requireAgentThread(threadId);
+      const current = this.requireAgent(thread.agentId);
+      this.endAgentInTransaction(current.id);
+      const agent = this.insertAgent({
+        id: newId('ag') as AgentId,
+        name: AGENT_NAME,
+        channelId: thread.channelId,
+        threadId,
+        model: current.model,
+        effort: current.effort,
+        startMessageId: null,
+        startedOnTask: null,
+      });
+      this.db.prepare('update threads set agent_id = ? where id = ?').run(agent.id, threadId);
+      const notice = this.insertMessage(this.requireAgentThread(threadId), { kind: 'app' }, { kind: 'notice', text: 'Started a fresh session.' });
+      return { thread: this.touchAgentThread(threadId, notice.createdAt), agent };
+    });
+  }
+
+  /** Makes the Agent and the Owner's Message that starts it, for a Thread that already points at the new Agent. */
+  private startAgent(thread: AgentThread, input: AgentStart & { channelId: ChannelId; markdown: string; agentId: AgentId; messageId: MessageId }): StartedAgent {
+    const agent = this.insertAgent({
+      id: input.agentId,
+      name: input.name?.trim() || AGENT_NAME,
+      channelId: input.channelId,
+      threadId: thread.id,
+      model: input.model,
+      effort: input.effort,
+      startMessageId: input.messageId,
+      startedOnTask: input.startedOnTask ?? null,
+    });
+    const message = this.insertMessage(thread, { kind: 'owner' }, { kind: 'text', markdown: input.markdown }, input.messageId);
+    // The Claim is part of the same transaction, so a Task that cannot be claimed leaves no Agent behind.
+    if (agent.startedOnTask) this.applyCommand(agent.startedOnTask, { action: 'claim' }, { kind: 'agent', agentId: agent.id });
+    return { thread, agent, message };
+  }
+
+  private insertAgent(input: {
+    id: AgentId;
+    name: string;
+    channelId: ChannelId;
+    threadId: ThreadId;
+    model: string | null;
+    effort: Effort | null;
+    startMessageId: MessageId | null;
+    startedOnTask: ThreadId | null;
+  }): Agent {
+    this.db
+      .prepare(
+        `insert into agents (id, name, channel_id, thread_id, model, effort, status, start_message_id, started_on_task, created_at)
+         values (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
+      )
+      .run(input.id, input.name, input.channelId, input.threadId, input.model, input.effort, input.startMessageId, input.startedOnTask, new Date().toISOString());
+    const agent = this.requireAgent(input.id);
+    this.append({ type: 'agent', agent });
+    return agent;
+  }
+
+  /** Moves the Thread's activity time to a new Message and announces the Thread, as posting a Message does. */
+  private touchAgentThread(threadId: ThreadId, at: string): AgentThread {
+    this.db.prepare('update threads set last_activity_at = ? where id = ?').run(at, threadId);
+    const thread = this.requireAgentThread(threadId);
+    this.append({ type: 'thread', thread });
+    return thread;
+  }
+
+  private requireAgentThread(id: ThreadId): AgentThread {
+    const thread = this.requireThread(id);
+    if (thread.kind !== 'agent') throw new BoardError('conflict', 'This Thread has no Agent.');
+    return thread;
   }
 
   postMessage(input: { threadId: ThreadId; author: Author; body: MessageBody }): Message {
@@ -538,9 +823,9 @@ export class Board {
     const status = type.kind === 'task' ? taskStatusColumns(type.status) : null;
     this.db
       .prepare(
-        `insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, agent_id,
+        `insert into threads (id, channel_id, title, labels, created_by, created_at, last_activity_at, kind, folder, agent_id,
                               task_state, claimed_by, blocked_reason, failed_reason, assignee)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -551,7 +836,8 @@ export class Board {
         input.now,
         input.now,
         type.kind,
-        type.kind === 'home' ? type.agentId : null,
+        type.kind === 'agent' ? type.folder : null,
+        type.kind === 'agent' ? type.agentId : null,
         status?.taskState ?? null,
         status?.claimedBy ?? null,
         status?.blockedReason ?? null,
@@ -568,10 +854,10 @@ export class Board {
   }
 
   /** Inserts the Message, announces it, and records the Delivery it causes, if any. */
-  private insertMessage(thread: Thread, author: Author, body: MessageBody): Message {
+  private insertMessage(thread: Thread, author: Author, body: MessageBody, id: MessageId = newId('msg') as MessageId): Message {
     this.requireAuthorExists(author);
     const message: Message = {
-      id: newId('msg') as MessageId,
+      id,
       threadId: thread.id,
       author,
       body,
@@ -630,7 +916,7 @@ export class Board {
     });
   }
 
-  /** Turns a plain Thread into a Task. A Home thread is never a Task. */
+  /** Turns a Note into a Task. A Thread with an Agent is never a Task. */
   convertToTask(
     threadId: ThreadId,
     actor: Author,
@@ -639,7 +925,7 @@ export class Board {
     return this.write(() => {
       this.requireMayCreateTasks(actor);
       const thread = this.requireThread(threadId);
-      if (thread.kind === 'home') throw new BoardError('invalid', "A Home thread is never a Task.");
+      if (thread.kind === 'agent') throw new BoardError('invalid', "A Thread with an Agent is never a Task.");
       if (thread.kind === 'task') throw new BoardError('conflict', 'This Thread is already a Task.');
 
       const dependsOn = this.requireDependencies(options.dependsOn ?? []);
@@ -728,7 +1014,7 @@ export class Board {
     const { status } = thread.task;
     const note = noteFor(command, {
       who: this.authorName(actor),
-      byJanko: actor.kind === 'janko',
+      byApp: actor.kind === 'app',
       holder: status.state === 'claimed' || status.state === 'blocked' ? this.agentName(status.claimedBy) : null,
       assignee: command.action === 'assign' && command.assignee !== null ? this.agentName(command.assignee) : null,
     });
@@ -760,9 +1046,9 @@ export class Board {
       .run(columns.taskState, columns.claimedBy, columns.blockedReason, columns.failedReason, threadId);
   }
 
-  /** Posts Pressure Cooker's note in the Task thread, then announces the changed thread so a client sees state and note together. */
+  /** Posts Pressure Cooker's Notice in the Task thread, then announces the changed thread so a client sees state and note together. */
   private recordTaskChange(threadId: ThreadId, text: string): TaskThread {
-    const note = this.insertMessage(this.requireTask(threadId), { kind: 'janko' }, { kind: 'note', text });
+    const note = this.insertMessage(this.requireTask(threadId), { kind: 'app' }, { kind: 'notice', text });
     this.db.prepare('update threads set last_activity_at = ? where id = ?').run(note.createdAt, threadId);
     const updated = this.requireTask(threadId);
     this.append({ type: 'thread', thread: updated });
@@ -791,19 +1077,19 @@ export class Board {
 
   /** Only the Owner and Agents make Tasks. A Guest is outside Pressure Cooker's control. */
   private requireMayCreateTasks(author: Author): void {
-    if (author.kind === 'guest' || author.kind === 'janko') {
+    if (author.kind === 'guest' || author.kind === 'app') {
       throw new BoardError('forbidden', `${author.kind === 'guest' ? 'A Guest' : 'Pressure Cooker'} cannot create Tasks.`);
     }
   }
 
-  /** Dependencies must be existing Task threads. The Board refuses unknown ids, plain Threads and Home threads. */
+  /** Dependencies must be existing Task threads. The Board refuses unknown ids, Notes and Threads with an Agent. */
   private requireDependencies(ids: readonly string[]): ThreadId[] {
     return [...new Set(ids)].map((id) => {
       const thread = this.getThread(id as ThreadId);
       if (!thread) {
         throw new BoardError('invalid', `Unknown Dependency "${id}". Use another Task's key from this batch, or the id of an existing Task.`);
       }
-      if (thread.kind === 'home') throw new BoardError('invalid', `Dependency ${id} is a Home thread, and a Home thread is never a Task.`);
+      if (thread.kind === 'agent') throw new BoardError('invalid', `Dependency ${id} is a Thread with an Agent, and that is never a Task.`);
       if (thread.kind !== 'task') throw new BoardError('invalid', `Dependency ${id} is a Thread, not a Task.`);
       return thread.id;
     });
@@ -849,7 +1135,7 @@ export class Board {
     switch (author.kind) {
       case 'owner':
         return 'The Owner';
-      case 'janko':
+      case 'app':
         return 'Pressure Cooker';
       case 'agent':
         return this.agentName(author.agentId);
@@ -859,56 +1145,6 @@ export class Board {
   }
 
   // ---- agents (the board side; processes belong to the Agent engine) ----
-
-  createAgent(input: CreateAgentInput): Agent {
-    return this.write(() => {
-      this.requireChannel(input.channelId);
-      if (input.handedOffFrom) this.requireAgent(input.handedOffFrom);
-      const name = requireName(input.name, 'Agent');
-      const now = new Date().toISOString();
-      const id = newId('ag') as AgentId;
-      const home = this.insertThread({
-        channelId: input.channelId,
-        title: name,
-        labels: {},
-        createdBy: { kind: 'owner' },
-        type: { kind: 'home', agentId: id },
-        now,
-      });
-      this.db
-        .prepare(
-          `insert into agents (id, name, channel_id, home_thread_id, project_folder, model, effort, status,
-                               handed_off_from, started_on_task, created_at)
-           values (?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
-        )
-        .run(
-          id,
-          name,
-          input.channelId,
-          home.id,
-          input.projectFolder,
-          input.model,
-          input.effort,
-          input.handedOffFrom ?? null,
-          input.startedOnTask ?? null,
-          now,
-        );
-      const agent = this.requireAgent(id);
-      this.append({ type: 'agent', agent });
-      if (agent.handedOffFrom) this.noteHandOff(home, agent.handedOffFrom);
-      // The Claim is part of the same transaction, so a Task that cannot be claimed leaves no Agent behind.
-      if (agent.startedOnTask) this.applyCommand(agent.startedOnTask, { action: 'claim' }, { kind: 'agent', agentId: id });
-      return agent;
-    });
-  }
-
-  private noteHandOff(home: Thread, from: AgentId): void {
-    const source = this.requireAgent(from);
-    const channel = this.getChannel(source.channelId);
-    const where = channel ? ` in #${channel.name.replace(/^#+/, '')}` : '';
-    const text = `Handed off from ${source.name}${where}.`;
-    this.insertMessage(home, { kind: 'janko' }, { kind: 'note', text });
-  }
 
   setAgentStatus(id: AgentId, status: AgentStatus): Agent {
     return this.updateAgent(id, 'status', status);
@@ -944,15 +1180,17 @@ export class Board {
 
   /** The Owner ends the Agent: it becomes Ended and every Claim it holds is released, in one transaction. */
   endAgent(id: AgentId): Agent {
-    return this.write(() => {
-      const agent = this.requireAgent(id);
-      const ended = agent.status === 'ended' ? agent : this.storeAgentColumn(id, 'status', 'ended');
-      const claims = this.db.prepare('select id from threads where claimed_by = ? order by rowid').all(id);
-      // Pressure Cooker releases only once the Agent is Ended, which the transition table checks.
-      for (const claim of claims) this.applyCommand(claim.id as ThreadId, { action: 'release' }, { kind: 'janko' });
-      this.clearAssignmentsOf(agent);
-      return ended;
-    });
+    return this.write(() => this.endAgentInTransaction(id));
+  }
+
+  private endAgentInTransaction(id: AgentId): Agent {
+    const agent = this.requireAgent(id);
+    const ended = agent.status === 'ended' ? agent : this.storeAgentColumn(id, 'status', 'ended');
+    const claims = this.db.prepare('select id from threads where claimed_by = ? order by rowid').all(id);
+    // Pressure Cooker releases only once the Agent is Ended, which the transition table checks.
+    for (const claim of claims) this.applyCommand(claim.id as ThreadId, { action: 'release' }, { kind: 'app' });
+    this.clearAssignmentsOf(agent);
+    return ended;
   }
 
   /** An Ended Agent can never Claim, so the Tasks reserved for it open up to every Agent. */
@@ -1005,11 +1243,17 @@ export class Board {
 
   updateSettings(patch: Partial<Settings>): Settings {
     return this.write(() => {
+      if (patch.rootFolder !== undefined && !isFullPath(patch.rootFolder.trim())) {
+        throw new BoardError('invalid', 'The root folder must be a full path on a drive, such as C:\\Pressure Cooker, or a network share.');
+      }
       const settings = settingsSchema.parse({ ...this.getSettings(), ...patch });
+      // Only what the patch sets is stored, so a default the Owner never changed keeps following the app's own default.
       const upsert = this.db.prepare(
         'insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value',
       );
-      for (const [key, value] of Object.entries(settings)) upsert.run(key, JSON.stringify(value));
+      for (const key of Object.keys(settings) as (keyof Settings)[]) {
+        if (patch[key] !== undefined) upsert.run(key, JSON.stringify(settings[key]));
+      }
       this.append({ type: 'settings', settings });
       return settings;
     });

@@ -2,12 +2,12 @@
 import { describe, expect, it } from 'vitest';
 import { BoardError, type Board } from '../../src/core/board';
 import type { Agent, AgentId, Author, LoggedEvent, ThreadId } from '../../src/core/model';
-import { agentAuthor, newBoardWithChannel, owner } from './helpers';
+import { agentAuthor, deliveriesOf, newAgent, newBoardWithChannel, owner } from './helpers';
 
 function setup() {
   const { board, channel } = newBoardWithChannel();
   const agent = (name: string): Agent =>
-    board.createAgent({ name, channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null });
+    newAgent(board, channel.id, name);
   const task = (title: string, extra: { dependsOn?: ThreadId[]; labels?: Record<string, string>; assignee?: AgentId } = {}) =>
     board.createTask({ channelId: channel.id, author: owner, title, markdown: `Do ${title}`, ...extra });
   return { board, channel, agent, task };
@@ -21,7 +21,7 @@ const stateOf = (board: Board, id: ThreadId) => {
 function noteTexts(board: Board, id: ThreadId): string[] {
   return board
     .listMessages(id)
-    .flatMap((m) => (m.body.kind === 'note' ? [m.body.text] : []));
+    .flatMap((m) => (m.body.kind === 'notice' ? [m.body.text] : []));
 }
 
 function refusal(work: () => unknown): { code: string; message: string } {
@@ -97,14 +97,14 @@ describe('creating Tasks', () => {
     expect(stateOf(board, b.id)).toEqual({ state: 'ready' });
   });
 
-  it('refuses Dependencies that are unknown, plain Threads or Home threads', () => {
+  it('refuses Dependencies that are unknown, Notes or Threads with an Agent', () => {
     const { board, channel, agent, task } = setup();
     const ada = agent('ada');
-    const plain = board.createThread({ channelId: channel.id, author: owner, markdown: 'just talk' });
+    const note = board.createThread({ channelId: channel.id, author: owner, markdown: 'just talk' });
 
     expect(refusal(() => task('x', { dependsOn: ['th_nope' as ThreadId] }))).toMatchObject({ code: 'invalid', message: expect.stringContaining('Unknown Dependency') });
-    expect(refusal(() => task('x', { dependsOn: [plain.id] }))).toMatchObject({ code: 'invalid', message: expect.stringContaining('not a Task') });
-    expect(refusal(() => task('x', { dependsOn: [ada.homeThreadId] }))).toMatchObject({ code: 'invalid', message: expect.stringContaining('Home thread') });
+    expect(refusal(() => task('x', { dependsOn: [note.id] }))).toMatchObject({ code: 'invalid', message: expect.stringContaining('not a Task') });
+    expect(refusal(() => task('x', { dependsOn: [ada.threadId] }))).toMatchObject({ code: 'invalid', message: expect.stringContaining('with an Agent') });
     expect(board.listTasks()).toEqual([]);
   });
 
@@ -139,7 +139,7 @@ describe('creating a batch', () => {
     expect(board.listTasks({ state: 'ready' }).map((t) => t.title)).toEqual(['existing', 'Build it']);
   });
 
-  it('refuses a cycle, an unknown ref, a repeated key and a Home thread, and creates nothing', () => {
+  it('refuses a cycle, an unknown ref, a repeated key and a Thread with an Agent, and creates nothing', () => {
     const { board, channel, agent } = setup();
     const ada = agent('ada');
     const batch = (tasks: { key: string; dependsOn?: string[] }[]) =>
@@ -152,7 +152,7 @@ describe('creating a batch', () => {
     expect(refusal(() => batch([{ key: 'a', dependsOn: ['a'] }])).message).toContain('cycle');
     expect(refusal(() => batch([{ key: 'a', dependsOn: ['ghost'] }])).message).toContain('Unknown Dependency "ghost"');
     expect(refusal(() => batch([{ key: 'a' }, { key: 'a' }])).message).toContain('used twice');
-    expect(refusal(() => batch([{ key: 'a', dependsOn: [ada.homeThreadId] }])).message).toContain('Home thread');
+    expect(refusal(() => batch([{ key: 'a', dependsOn: [ada.threadId] }])).message).toContain('with an Agent');
     expect(refusal(() => batch([])).code).toBe('invalid');
     expect(board.listTasks()).toEqual([]);
   });
@@ -162,19 +162,19 @@ describe('turning a Thread into a Task', () => {
   it('keeps the Thread and its Messages, and starts Ready or Waiting by Dependencies', () => {
     const { board, channel, task } = setup();
     const dependency = task('first');
-    const plain = board.createThread({ channelId: channel.id, author: owner, markdown: 'Fix the login bug' });
+    const note = board.createThread({ channelId: channel.id, author: owner, markdown: 'Fix the login bug' });
 
-    const converted = board.convertToTask(plain.id, owner, { dependsOn: [dependency.id] });
+    const converted = board.convertToTask(note.id, owner, { dependsOn: [dependency.id] });
 
-    expect(converted).toMatchObject({ id: plain.id, kind: 'task', task: { status: { state: 'waiting' }, dependsOn: [dependency.id] } });
-    expect(board.listMessages(plain.id).map((m) => m.body.kind)).toEqual(['text', 'note']);
-    expect(noteTexts(board, plain.id)).toEqual(['The Owner made this Thread a Task.']);
+    expect(converted).toMatchObject({ id: note.id, kind: 'task', task: { status: { state: 'waiting' }, dependsOn: [dependency.id] } });
+    expect(board.listMessages(note.id).map((m) => m.body.kind)).toEqual(['text', 'notice']);
+    expect(noteTexts(board, note.id)).toEqual(['The Owner made this Thread a Task.']);
   });
 
-  it('never makes a Home thread a Task, and a Task is not converted twice', () => {
+  it('never makes a Thread with an Agent a Task, and a Task is not converted twice', () => {
     const { board, agent, task } = setup();
     const ada = agent('ada');
-    expect(refusal(() => board.convertToTask(ada.homeThreadId, owner))).toMatchObject({ code: 'invalid', message: expect.stringContaining('Home thread') });
+    expect(refusal(() => board.convertToTask(ada.threadId, owner))).toMatchObject({ code: 'invalid', message: expect.stringContaining('with an Agent') });
     expect(refusal(() => board.convertToTask(task('A').id, owner)).code).toBe('conflict');
   });
 });
@@ -307,8 +307,8 @@ describe('settling and steering a Task', () => {
 
   it('refuses a command on a Thread that is not a Task', () => {
     const { board, channel } = setup();
-    const plain = board.createThread({ channelId: channel.id, author: owner, markdown: 'talk' });
-    expect(refusal(() => board.completeTask(plain.id, owner)).code).toBe('invalid');
+    const note = board.createThread({ channelId: channel.id, author: owner, markdown: 'talk' });
+    expect(refusal(() => board.completeTask(note.id, owner)).code).toBe('invalid');
   });
 });
 
@@ -461,7 +461,7 @@ describe('starting an Agent on a Task', () => {
   it('claims the Task in the same step that creates the Agent', () => {
     const { board, channel, task } = setup();
     const a = task('A');
-    const ada = board.createAgent({ name: 'ada', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null, startedOnTask: a.id });
+    const ada = newAgent(board, channel.id, 'ada', { startedOnTask: a.id });
     expect(ada.startedOnTask).toBe(a.id);
     expect(stateOf(board, a.id)).toEqual({ state: 'claimed', claimedBy: ada.id });
   });
@@ -473,7 +473,7 @@ describe('starting an Agent on a Task', () => {
     const beforeAgents = board.listAgents().length;
     const beforeThreads = board.listThreads().length;
 
-    const refused = refusal(() => board.createAgent({ name: 'late', channelId: channel.id, projectFolder: 'C:\\code', model: null, effort: null, startedOnTask: taken.id }));
+    const refused = refusal(() => newAgent(board, channel.id, 'late', { startedOnTask: taken.id }));
 
     expect(refused).toEqual({ code: 'conflict', message: 'This Task is Claimed by first.' });
     expect(board.listAgents()).toHaveLength(beforeAgents);

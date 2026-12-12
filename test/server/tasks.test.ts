@@ -1,28 +1,26 @@
 // The Task routes against a real server on port 0.
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openBoard, type Board } from '../../src/core/board';
+import type { Board } from '../../src/core/board';
 import type { Agent, Channel } from '../../src/core/model';
 import { startServer, type RunningServer } from '../../src/server/server';
+import { newAgent as newThreadAgent } from '../core/helpers';
+import { scratchBoard, type ScratchBoard } from './helpers';
 
 let board: Board;
 let server: RunningServer;
 let channel: Channel;
-let folder: string;
+let scratch: ScratchBoard;
 
 beforeEach(async () => {
-  board = openBoard(':memory:');
-  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pressure-cooker-tasks-api-'));
-  channel = board.createChannel({ name: 'build', projectFolder: folder });
-  server = await startServer({ board, port: 0, agents: { stop: () => {}, end: () => {} } });
+  scratch = scratchBoard();
+  board = scratch.board;
+  channel = board.createChannel({ name: 'build' });
+  server = await startServer({ board, folders: scratch.folders, port: 0, agents: { stop: () => {}, end: () => {} } });
 });
 
 afterEach(async () => {
   await server.close();
-  board.close();
-  fs.rmSync(folder, { recursive: true, force: true });
+  scratch.dispose();
 });
 
 async function call(method: string, route: string, body?: unknown, as?: string) {
@@ -34,7 +32,7 @@ async function call(method: string, route: string, body?: unknown, as?: string) 
   return { status: response.status, json: (await response.json()) as any };
 }
 
-const newAgent = (name: string): Agent => board.createAgent({ name, channelId: channel.id, projectFolder: folder, model: null, effort: null });
+const newAgent = (name: string): Agent => newThreadAgent(board, channel.id, name);
 
 async function createTask(title: string, extra: Record<string, unknown> = {}) {
   const { status, json } = await call('POST', '/api/tasks', { channelId: channel.id, title, ...extra });
@@ -76,15 +74,15 @@ describe('creating and converting', () => {
     expect(cycle.json.error).toContain('cycle');
   });
 
-  it('turns a Thread into a Task, and refuses a Home thread', async () => {
+  it('turns a Thread into a Task, and refuses a Thread with an Agent', async () => {
     const thread = board.createThread({ channelId: channel.id, author: { kind: 'owner' }, markdown: 'Plan the release' });
     const converted = await call('POST', `/api/threads/${thread.id}/task`, {});
     expect(converted.status).toBe(200);
     expect(converted.json.thread).toMatchObject({ id: thread.id, kind: 'task', task: { status: { state: 'ready' } } });
 
-    const home = await call('POST', `/api/threads/${newAgent('ada').homeThreadId}/task`, {});
+    const home = await call('POST', `/api/threads/${newAgent('ada').threadId}/task`, {});
     expect(home.status).toBe(400);
-    expect(home.json.error).toContain('Home thread');
+    expect(home.json.error).toContain('never a Task');
   });
 
   it('lets a Guest read but answers 403 to a Guest that creates a Task', async () => {
@@ -242,30 +240,5 @@ describe('claim-next', () => {
     const { json } = await call('POST', '/api/tasks/claim-next', { waitSeconds: 0.3 }, ada.id);
     expect(json).toEqual({ task: null });
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(250);
-  });
-});
-
-describe('POST /api/agents with startedOnTask', () => {
-  it('creates the Agent, claims the Task for it, then posts the brief', async () => {
-    const a = await createTask('A');
-    const { status, json } = await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'Do A', startedOnTask: a.id });
-
-    expect(status).toBe(201);
-    expect(json.startedOnTask).toBe(a.id);
-    expect(board.getThread(a.id as never)).toMatchObject({ task: { status: { state: 'claimed', claimedBy: json.id } } });
-    expect(board.pendingDeliveries(json.id)).toHaveLength(1);
-  });
-
-  it('refuses a Task that is not Ready or is assigned elsewhere, and creates no Agent', async () => {
-    const waiting = await createTask('B', { dependsOn: [(await createTask('A')).id] });
-    const other = newAgent('other');
-    const assigned = await createTask('C', { assignee: other.id });
-    const agentsBefore = board.listAgents().length;
-
-    const notReady = await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'x', startedOnTask: waiting.id });
-    expect(notReady).toMatchObject({ status: 409, json: { error: 'This Task is Waiting for its Dependencies.' } });
-    const wrongAssignee = await call('POST', '/api/agents', { name: 'ada', channelId: channel.id, brief: 'x', startedOnTask: assigned.id });
-    expect(wrongAssignee.status).toBe(403);
-    expect(board.listAgents()).toHaveLength(agentsBefore);
   });
 });

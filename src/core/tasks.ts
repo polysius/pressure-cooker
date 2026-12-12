@@ -30,7 +30,7 @@ export type TaskDecision =
   | { ok: false; code: 'conflict' | 'forbidden'; message: string };
 
 /** Who may take a row. Each says which kinds of author it admits and, for an Agent, which Agent. */
-type Who = 'owner' | 'holder' | 'holder-or-janko' | 'any-agent';
+type Who = 'owner' | 'holder' | 'holder-or-app' | 'any-agent';
 
 interface Transition {
   action: TaskAction;
@@ -68,7 +68,7 @@ export const transitions: readonly Transition[] = [
   { action: 'fail', from: ['claimed', 'blocked'], who: 'holder', to: (command) => ({ state: 'failed', reason: reasonOf(command) }) },
   { action: 'block', from: ['claimed'], who: 'holder', to: (command, status) => ({ state: 'blocked', claimedBy: holderOf(status), reason: reasonOf(command) ?? '' }) },
   { action: 'unblock', from: ['blocked'], who: 'owner', to: (_c, status) => ({ state: 'claimed', claimedBy: holderOf(status) }) },
-  { action: 'release', from: ['claimed', 'blocked'], who: 'holder-or-janko', to: readyOrWaiting },
+  { action: 'release', from: ['claimed', 'blocked'], who: 'holder-or-app', to: readyOrWaiting },
   { action: 'cancel', from: unsettled, who: 'owner', to: () => ({ state: 'canceled' }) },
   { action: 'reopen', from: ['completed', 'failed', 'canceled'], who: 'owner', to: readyOrWaiting },
   { action: 'assign', from: taskStates, who: 'owner', to: keep },
@@ -83,7 +83,7 @@ export function ownerActionsFor(state: TaskState): TaskAction[] {
 const authorKindsOf: Record<Who, readonly Author['kind'][]> = {
   owner: ['owner'],
   holder: ['agent'],
-  'holder-or-janko': ['agent', 'janko'],
+  'holder-or-app': ['agent', 'app'],
   'any-agent': ['agent'],
 };
 
@@ -119,9 +119,9 @@ function identityRefusal(who: Who, actor: Author, status: TaskStatus, command: T
       return null;
     }
     case 'holder':
-    case 'holder-or-janko': {
+    case 'holder-or-app': {
       const holder = holderOf(status);
-      if (actor.kind === 'janko') {
+      if (actor.kind === 'app') {
         return facts.isEnded(holder) ? null : 'Pressure Cooker releases a Claim only when its Agent is Ended.';
       }
       if (actor.kind === 'agent' && actor.agentId === holder) return null;
@@ -130,7 +130,7 @@ function identityRefusal(who: Who, actor: Author, status: TaskStatus, command: T
   }
 }
 
-const authorWords: Record<Author['kind'], string> = { owner: 'The Owner', agent: 'An Agent', guest: 'A Guest', janko: 'Pressure Cooker' };
+const authorWords: Record<Author['kind'], string> = { owner: 'The Owner', agent: 'An Agent', guest: 'A Guest', app: 'Pressure Cooker' };
 
 /**
  * The one place that answers "may this author do this to this Task, and what does it become?".
@@ -161,7 +161,7 @@ export interface NoteNames {
   /** The Agent that held the Claim before the change, if any. */
   holder: string | null;
   /** True when Pressure Cooker made the change, which only happens when an Ended Agent's Claim is released. */
-  byJanko: boolean;
+  byApp: boolean;
   /** The Agent named as Assignee by an `assign` command. */
   assignee: string | null;
 }
@@ -181,7 +181,7 @@ export function noteFor(command: TaskCommand, names: NoteNames): string {
     case 'unblock':
       return `${who} unblocked this Task.`;
     case 'release':
-      return names.holder !== null && names.byJanko
+      return names.holder !== null && names.byApp
         ? `${names.holder} was Ended, so this Task was released.`
         : `${who} released this Task.`;
     case 'cancel':

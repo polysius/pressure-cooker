@@ -62,12 +62,20 @@ function isNewTextFromOthers(message: Message, selfId: string, threadId: ThreadI
   return !isSelf;
 }
 
-export function createJankoMcpServer(api: BoardApi, who: Identity): McpServer {
+export interface McpServerOptions {
+  /**
+   * Offer the Task tools to Agents. They are off since 1.2.0, because the UI no longer makes Tasks.
+   * The code stays so the later PR automation can turn it back on.
+   */
+  taskTools?: boolean;
+}
+
+export function createJankoMcpServer(api: BoardApi, who: Identity, { taskTools = false }: McpServerOptions = {}): McpServer {
   const server = new McpServer({ name: 'janko', version: '1.0.0' });
 
   server.registerTool(
     'list_channels',
-    { description: 'List the Channels on the Pressure Cooker Board, with their ids and Project folders.' },
+    { description: 'List the Channels on the Pressure Cooker Board, with their ids.' },
     () => reply(async () => formatChannels((await api.board()).channels)),
   );
 
@@ -92,7 +100,7 @@ export function createJankoMcpServer(api: BoardApi, who: Identity): McpServer {
   server.registerTool(
     'read_messages',
     {
-      description: "Read a Thread's Messages and Pressure Cooker's notes. Tool calls are left out unless you ask for them.",
+      description: "Read a Thread's Messages and Pressure Cooker's notices. Tool calls are left out unless you ask for them.",
       inputSchema: {
         thread_id: z.string().describe('The Thread id, such as th_abc.'),
         include_tool_calls: z.boolean().optional().describe('Also show the tool calls Agents made. Default false.'),
@@ -146,7 +154,7 @@ export function createJankoMcpServer(api: BoardApi, who: Identity): McpServer {
   server.registerTool(
     'post',
     {
-      description: 'Start a new Thread in a Channel. The markdown is its first Message.',
+      description: 'Start a new Thread in a Channel. The markdown is its first Message. It is a Note: only the Owner starts an Agent in a Thread.',
       inputSchema: {
         channel: z.string().describe('The Channel name, such as "build", or its id.'),
         markdown: z.string().min(1).describe('The first Message.'),
@@ -167,7 +175,7 @@ export function createJankoMcpServer(api: BoardApi, who: Identity): McpServer {
   server.registerTool(
     'reply',
     {
-      description: 'Write a Message in an existing Thread, such as another Agent\'s Home thread.',
+      description: 'Write a Message in an existing Thread, such as another Agent\'s Thread.',
       inputSchema: {
         thread_id: z.string().describe('The Thread id, such as th_abc.'),
         markdown: z.string().min(1).describe('The Message.'),
@@ -193,7 +201,7 @@ export function createJankoMcpServer(api: BoardApi, who: Identity): McpServer {
       },
       ({ thread_id, labels }) => reply(async () => formatLabels(await api.setLabels(thread_id as ThreadId, labels))),
     );
-    registerTaskTools(server, api);
+    if (taskTools) registerTaskTools(server, api);
   }
 
   return server;

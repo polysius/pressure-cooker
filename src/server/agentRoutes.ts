@@ -1,10 +1,7 @@
 // The Agent routes. Processes belong to the Agent engine, which this file reaches only through AgentControl.
-import fs from 'node:fs';
-import { resolveAgentChoice } from '../core/agent-choice';
 import { type Board, BoardError } from '../core/board';
-import { filesWrittenBy } from '../core/handoff';
-import type { Agent, AgentId, ChannelId } from '../core/model';
-import { createAgentBody, patchAgentBody } from './schemas';
+import type { Agent, AgentId, ThreadId } from '../core/model';
+import { patchAgentBody } from './schemas';
 import type { Handler } from './server';
 
 /** What the routes may ask of the Agent engine. Server tests stub it. */
@@ -19,14 +16,6 @@ export interface RouteSpec {
   handler: Handler;
 }
 
-function isDirectory(folder: string): boolean {
-  try {
-    return fs.statSync(folder).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 export function agentRoutes(board: Board, control: AgentControl): RouteSpec[] {
   function requireAgent(id: string): Agent {
     const agent = board.getAgent(id as AgentId);
@@ -35,38 +24,6 @@ export function agentRoutes(board: Board, control: AgentControl): RouteSpec[] {
   }
 
   return [
-    {
-      method: 'POST',
-      path: '/api/agents',
-      handler: async (ctx) => {
-        const body = await ctx.body(createAgentBody);
-        const channel = board.getChannel(body.channelId as ChannelId);
-        if (!channel) throw new BoardError('not-found', `No channel ${body.channelId}`);
-
-        const projectFolder = body.projectFolder ?? channel.projectFolder;
-        if (projectFolder === null) {
-          throw new BoardError('invalid', 'The agent needs a project folder, and the channel has none');
-        }
-        if (!isDirectory(projectFolder)) throw new BoardError('invalid', `Project folder does not exist: ${projectFolder}`);
-
-        const { model, effort } = resolveAgentChoice(body, channel.starter, board.getSettings());
-
-        // With `startedOnTask` the Board claims the Task in the same transaction, so a Task that is not Ready,
-        // or that is assigned to someone else, refuses the whole request and no Agent is created.
-        const agent = board.createAgent({
-          name: body.name,
-          channelId: channel.id,
-          projectFolder,
-          model,
-          effort,
-          startedOnTask: body.startedOnTask,
-          handedOffFrom: body.handedOffFrom,
-        });
-        // The engine starts the Agent when it sees this Message's Delivery.
-        board.postMessage({ threadId: agent.homeThreadId, author: { kind: 'owner' }, body: { kind: 'text', markdown: body.brief } });
-        return { status: 201, body: agent };
-      },
-    },
     {
       method: 'POST',
       path: '/api/agents/:id/stop',
@@ -86,13 +43,16 @@ export function agentRoutes(board: Board, control: AgentControl): RouteSpec[] {
       },
     },
     {
-      // What the Hand off form pre-fills from: the Agent's folder and the files it wrote.
-      method: 'GET',
-      path: '/api/agents/:id/handoff',
+      // The old process stops first, through the engine as End does, so none of its late output reaches the Thread.
+      method: 'POST',
+      path: '/api/threads/:id/fresh-session',
       handler: (ctx) => {
-        const agent = requireAgent(ctx.params.id ?? '');
-        const files = filesWrittenBy(board.listMessages(agent.homeThreadId));
-        return { status: 200, body: { projectFolder: agent.projectFolder, files } };
+        if (ctx.caller.kind !== 'owner') throw new BoardError('forbidden', 'Only the Owner can start a fresh session.');
+        const thread = board.getThread((ctx.params.id ?? '') as ThreadId);
+        if (!thread) throw new BoardError('not-found', `No thread ${ctx.params.id}`);
+        if (thread.kind !== 'agent') throw new BoardError('conflict', 'This Thread has no Agent.');
+        control.end(thread.agentId);
+        return { status: 200, body: board.startFreshSession(thread.id).thread };
       },
     },
     {

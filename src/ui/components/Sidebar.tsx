@@ -1,6 +1,7 @@
+import type { Thread } from '../../core/model';
 import { useBoard } from '../board/BoardProvider';
 import { channelLabel } from '../board/names';
-import { sortedAgents, sortedChannels } from '../board/state';
+import { activeThreads, agentOfThread, sortedChannels } from '../board/state';
 import { ConnectionIndicator } from './ConnectionIndicator';
 import { StatusDot } from './StatusDot';
 
@@ -8,29 +9,34 @@ interface SidebarProps {
   collapsed: boolean;
   onToggleCollapsed: () => void;
   onNewChannel: () => void;
-  onNewAgent: () => void;
   onSettings: () => void;
 }
 
-export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onNewAgent, onSettings }: SidebarProps) {
+export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onSettings }: SidebarProps) {
   const { state, dispatch } = useBoard();
-  const agents = sortedAgents(state);
-  const homeOpen = (agentHome: string) => state.openThreadId === agentHome;
+  const active = activeThreads(state);
 
   if (collapsed) {
     return (
-      <nav className="sidebar sidebar-rail" aria-label="Channels and Agents">
+      <nav className="sidebar sidebar-rail" aria-label="Inbox, Channels and Active Threads">
         <button type="button" className="quiet pane-toggle" aria-label="Expand sidebar" title="Expand sidebar" onClick={onToggleCollapsed}>»</button>
       </nav>
     );
   }
 
   return (
-    <nav className="sidebar" aria-label="Channels and Agents">
+    <nav className="sidebar" aria-label="Inbox, Channels and Active Threads">
       <header className="sidebar-title">
         <h1 className="app-name">Pressure Cooker</h1>
         <button type="button" className="quiet pane-toggle" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={onToggleCollapsed}>«</button>
       </header>
+
+      <section>
+        <header className="sidebar-heading">
+          <h2>Inbox</h2>
+        </header>
+        <p className="empty-line">Nothing yet</p>
+      </section>
 
       <section>
         <header className="sidebar-heading">
@@ -56,24 +62,12 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onNewAgent
 
       <section>
         <header className="sidebar-heading">
-          <h2>Agents</h2>
-          <button type="button" className="quiet" onClick={onNewAgent} aria-label="New Agent">New</button>
+          <h2>Active</h2>
         </header>
-        {agents.length === 0 && <p className="empty-line">No Agents yet.</p>}
+        {active.length === 0 && <p className="empty-line">No Agent is working.</p>}
         <ul>
-          {agents.map((agent) => (
-            <li key={agent.id}>
-              <button
-                type="button"
-                className="sidebar-item"
-                data-status={agent.status}
-                data-selected={homeOpen(agent.homeThreadId)}
-                onClick={() => dispatch({ type: 'open-thread', threadId: agent.homeThreadId })}
-              >
-                <StatusDot status={agent.status} />
-                <span className="agent-name">{agent.name}</span>
-              </button>
-            </li>
+          {active.map((thread) => (
+            <ActiveThreadItem key={thread.id} thread={thread} />
           ))}
         </ul>
       </section>
@@ -83,5 +77,23 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNewChannel, onNewAgent
         <button type="button" className="quiet" onClick={onSettings}>Settings</button>
       </footer>
     </nav>
+  );
+}
+
+function ActiveThreadItem({ thread }: { thread: Thread }) {
+  const { state, dispatch } = useBoard();
+  const agent = agentOfThread(thread, state.agents);
+  return (
+    <li>
+      <button
+        type="button"
+        className="sidebar-item"
+        data-selected={state.openThreadId === thread.id}
+        onClick={() => dispatch({ type: 'open-thread', threadId: thread.id })}
+      >
+        {agent && <StatusDot status={agent.status} />}
+        <span className="thread-name">{thread.title}</span>
+      </button>
+    </li>
   );
 }

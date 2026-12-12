@@ -1,18 +1,21 @@
 // The folder picker route, with the native dialog replaced by a stub.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openBoard } from '../../src/core/board';
 import { startServer, type RunningServer } from '../../src/server/server';
+import { scratchBoard, type ScratchBoard } from './helpers';
 
 type PickFolder = NonNullable<Parameters<typeof startServer>[0]['pickFolder']>;
 
 let server: RunningServer | undefined;
+let scratch: ScratchBoard | undefined;
 
 afterEach(async () => {
   await server?.close();
+  scratch?.dispose();
 });
 
 async function serverWith(pickFolder?: PickFolder) {
-  server = await startServer({ board: openBoard(':memory:'), port: 0, pickFolder });
+  scratch = scratchBoard();
+  server = await startServer({ board: scratch.board, folders: scratch.folders, port: 0, pickFolder });
   return server;
 }
 

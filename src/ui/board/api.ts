@@ -10,7 +10,6 @@ import type {
   Message,
   Seq,
   Settings,
-  Starter,
   Thread,
   ThreadId,
 } from '../../core/model';
@@ -53,46 +52,18 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export interface ChannelInput {
   name: string;
-  projectFolder: string | null;
-  starter: Starter | null;
 }
 
-export interface AgentInput {
-  name: string;
-  channelId: ChannelId;
-  projectFolder?: string;
-  brief: string;
-  /** Null is Claude Code's default. Left out, the server picks the Starter's value, then the Board's default. */
-  model?: string | null;
-  effort?: Effort | null;
-  /** Start the Agent on this Task: it claims the Task before it gets the brief. */
-  startedOnTask?: ThreadId;
-  /** Hand off: the finished Agent this one continues from. */
-  handedOffFrom?: AgentId;
+/** The model and effort a new Thread's Agent starts on, if the Message mentions @janko. Null is Claude Code's default. */
+export interface AgentChoice {
+  model: string | null;
+  effort: Effort | null;
 }
 
 export interface ThreadWithMessages {
   thread: Thread;
   messages: Message[];
 }
-
-/** What a Hand off form starts from: the Agent's Project folder and the files it wrote or edited. */
-export interface HandOffInfo {
-  projectFolder: string;
-  files: string[];
-}
-
-export interface TaskInput {
-  channelId: ChannelId;
-  title: string;
-  markdown?: string;
-  labels?: Labels;
-  dependsOn?: ThreadId[];
-  assignee?: AgentId | null;
-}
-
-/** The Task actions the Owner can take. Claiming, failing, blocking and releasing belong to Agents. */
-export type OwnerTaskAction = 'unblock' | 'complete' | 'cancel' | 'reopen';
 
 /** What the folder picker starts from. `defaultPath` is left out when the field is empty. */
 export interface FolderPickerInput {
@@ -103,25 +74,23 @@ export interface FolderPickerInput {
 export const api = {
   getState: () => request<Snapshot>('GET', '/api/state'),
   getThread: (id: ThreadId) => request<ThreadWithMessages>('GET', `/api/threads/${id}`),
-  createThread: (channelId: ChannelId, markdown: string) =>
-    request<ThreadWithMessages>('POST', '/api/threads', { channelId, markdown }),
+  createThread: (channelId: ChannelId, markdown: string, { model, effort }: AgentChoice) =>
+    request<ThreadWithMessages>('POST', '/api/threads', { channelId, markdown, model, effort }),
   postMessage: (threadId: ThreadId, markdown: string) =>
     request<Message>('POST', `/api/threads/${threadId}/messages`, { markdown }),
+  /** The Folder names in a Channel's folder, for the composer's @ list. */
+  listFolders: async (channelId: ChannelId) =>
+    (await request<{ folders: string[] }>('GET', `/api/channels/${channelId}/folders`)).folders,
+  /** Ends the Thread's Agent and starts a new one in the same folder. */
+  freshSession: (threadId: ThreadId) => request<Thread>('POST', `/api/threads/${threadId}/fresh-session`, {}),
   /** A `null` value removes the key. */
   patchLabels: (threadId: ThreadId, patch: Record<string, string | null>) =>
     request<Labels>('PATCH', `/api/threads/${threadId}/labels`, patch),
   createChannel: (input: ChannelInput) => request<Channel>('POST', '/api/channels', input),
   updateChannel: (id: ChannelId, input: ChannelInput) => request<Channel>('PATCH', `/api/channels/${id}`, input),
-  createAgent: (input: AgentInput) => request<Agent>('POST', '/api/agents', input),
-  getHandOff: (id: AgentId) => request<HandOffInfo>('GET', `/api/agents/${id}/handoff`),
   stopAgent: (id: AgentId) => request<unknown>('POST', `/api/agents/${id}/stop`, {}),
   endAgent: (id: AgentId) => request<unknown>('POST', `/api/agents/${id}/end`, {}),
-  createTask: (input: TaskInput) => request<ThreadWithMessages>('POST', '/api/tasks', input),
-  makeTask: (threadId: ThreadId) => request<ThreadWithMessages>('POST', `/api/threads/${threadId}/task`, {}),
-  taskAction: (taskId: ThreadId, action: OwnerTaskAction) => request<Thread>('POST', `/api/tasks/${taskId}/${action}`, {}),
-  setAssignee: (taskId: ThreadId, assignee: AgentId | null) => request<Thread>('PATCH', `/api/tasks/${taskId}`, { assignee }),
-  setAgentChoice: (id: AgentId, choice: { model: string | null; effort: Effort | null }) =>
-    request<Agent>('PATCH', `/api/agents/${id}`, choice),
+  setAgentChoice: (id: AgentId, choice: AgentChoice) => request<Agent>('PATCH', `/api/agents/${id}`, choice),
   /** Opens the Windows folder picker. Null means the Owner closed it without choosing. */
   pickFolder: async (input: FolderPickerInput) =>
     (await request<{ path: string | null }>('POST', '/api/dialogs/folder', input)).path,
