@@ -13,13 +13,19 @@ export function watchBoard(board: Board, show: (notification: Notification) => v
   for (const agent of board.snapshot().agents) agentStatus.set(agent.id, agent.status);
 
   return board.subscribe(({ event }) => {
-    const agentId = event.type === 'agent' ? event.agent.id : event.type === 'loop-guard' ? event.agentId : null;
+    const agentId =
+      event.type === 'agent' ? event.agent.id
+      : event.type === 'loop-guard' ? event.agentId
+      : event.type === 'message' && event.message.author.kind === 'agent' ? event.message.author.agentId
+      : null;
     const agent = agentId === null ? null : board.getAgent(agentId);
     const wentIdle = event.type === 'agent' && agentStatus.get(event.agent.id) === 'working' && event.agent.status === 'idle';
     const notification = notificationFor(event, {
       previousAgentStatus: event.type === 'agent' ? (agentStatus.get(event.agent.id) ?? null) : null,
-      latestAgentText: wentIdle && agent ? latestTextOf(board, agent.threadId, agent.id) : null,
-      thread: agent ? board.getThread(agent.threadId) : null,
+      latestAgentText: wentIdle && agent ? turnTextOf(board, agent.threadId, agent.id) : null,
+      // A Mention names the Thread the Message is in, which is not always the Agent's own.
+      thread: event.type === 'message' ? board.getThread(event.message.threadId) : agent ? board.getThread(agent.threadId) : null,
+      handle: board.getSettings().handle,
     });
     // Remember after deciding, so the decision saw the state before this event.
     if (event.type === 'agent') agentStatus.set(event.agent.id, event.agent.status);
@@ -27,9 +33,15 @@ export function watchBoard(board: Board, show: (notification: Notification) => v
   });
 }
 
-function latestTextOf(board: Board, threadId: Thread['id'], agentId: AgentId): string | null {
+/**
+ * The Agent's latest text in the turn that just ended, or null when it wrote none. The turn began at the latest text
+ * someone else wrote, so an earlier turn's Mention can't silence this turn's notification.
+ */
+function turnTextOf(board: Board, threadId: Thread['id'], agentId: AgentId): string | null {
   for (const message of board.listMessages(threadId).toReversed()) {
-    if (message.author.kind === 'agent' && message.author.agentId === agentId && message.body.kind === 'text') return message.body.markdown;
+    if (message.body.kind !== 'text') continue;
+    const byThisAgent = message.author.kind === 'agent' && message.author.agentId === agentId;
+    return byThisAgent ? message.body.markdown : null;
   }
   return null;
 }

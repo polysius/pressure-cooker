@@ -73,6 +73,13 @@ export function SettingsForm({ onClose }: SettingsFormProps) {
             <p className="hint">Existing Threads keep their folders unless you move them when you change the root.</p>
           )}
         </FolderField>
+        <label>
+          Handle
+          <input value={values.handle} onChange={(event) => set('handle', event.target.value)} required />
+        </label>
+        <p className="hint">
+          Agents write this to put a Thread in your Inbox. A change reaches an Agent the next time its process starts.
+        </p>
         <p className="hint">
           A new Agent runs on the default model and effort unless the Channel composer says otherwise.
           Agents are told to run the subagents that write or check code on the coding pair.

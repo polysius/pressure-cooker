@@ -1,5 +1,5 @@
-import { useState, type CSSProperties } from 'react';
-import type { ChannelId } from '../core/model';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import type { ChannelId, Thread, ThreadId } from '../core/model';
 import { BoardProvider, useBoard } from './board/BoardProvider';
 import {
   type PaneLayout,
@@ -12,6 +12,8 @@ import {
   clampStoredThreadWidth,
   effectivePaneWidths,
 } from './board/paneLayout';
+import { api } from './board/api';
+import { inboxItems, shouldMarkSeen } from './board/inbox';
 import { usePaneLayout, useWindowWidth } from './board/usePaneLayout';
 import { ChannelForm } from './components/ChannelForm';
 import { ChannelPane } from './components/ChannelPane';
@@ -40,13 +42,21 @@ function mainColumns(threadOpen: boolean, panes: PaneLayout, threadWidth: number
 }
 
 function Layout() {
-  const { state } = useBoard();
+  const { state, dispatch } = useBoard();
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const close = () => setDialog(null);
   const [panes, setPanes] = usePaneLayout();
   const windowWidth = useWindowWidth();
   // What is drawn follows the window. What is remembered is only what the Owner chose.
   const shown = effectivePaneWidths(panes, windowWidth);
+
+  useMarkSeen(state.openThreadId, panes.threadCollapsed, state.threads);
+
+  // Choosing an Inbox item is the Owner's own action, so it shows the thread pane and remembers that, like the expand button.
+  const openInboxThread = (threadId: ThreadId) => {
+    dispatch({ type: 'open-thread', threadId });
+    if (panes.threadCollapsed) setPanes({ threadCollapsed: false });
+  };
 
   const channel = state.selectedChannelId ? state.channels[state.selectedChannelId] : undefined;
 
@@ -63,6 +73,7 @@ function Layout() {
         onToggleCollapsed={() => setPanes({ sidebarCollapsed: !panes.sidebarCollapsed })}
         onNewChannel={() => setDialog({ kind: 'channel', editing: null })}
         onSettings={() => setDialog({ kind: 'settings' })}
+        onOpenInboxThread={openInboxThread}
       />
       {!panes.sidebarCollapsed && (
         <ResizeHandle
@@ -127,4 +138,36 @@ function Layout() {
       {dialog?.kind === 'settings' && <SettingsForm onClose={close} />}
     </div>
   );
+}
+
+/**
+ * Tells the Board the Owner has seen the open Thread, but only while they can: pane expanded, window focused, and the
+ * Thread has an open item. It runs when a Thread opens, an item appears, the window regains focus or the pane expands.
+ */
+function useMarkSeen(openThreadId: ThreadId | null, threadPaneCollapsed: boolean, threads: Record<string, Thread>) {
+  const openThread = openThreadId === null ? undefined : threads[openThreadId];
+  const items = openThread ? inboxItems([openThread]) : [];
+  // The times of the open Thread's items, so a new item triggers a check even when one was already open.
+  const itemKey = items.map((item) => item.at).join(' ');
+  const check = useRef(() => {});
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  check.current = () => {
+    const openItemThreadIds = new Set(items.length > 0 && openThreadId ? [openThreadId] : []);
+    if (!shouldMarkSeen({ openThreadId, threadPaneCollapsed, windowFocused: document.hasFocus(), openItemThreadIds })) return;
+    void api.markSeen(openThreadId as ThreadId).catch(() => {
+      // Try once more shortly, while the Owner may still be looking at the Thread.
+      if (retry.current) clearTimeout(retry.current);
+      retry.current = setTimeout(() => check.current(), 3000);
+    });
+  };
+
+  useEffect(() => check.current(), [openThreadId, threadPaneCollapsed, itemKey]);
+  useEffect(() => () => {
+    if (retry.current) clearTimeout(retry.current);
+  }, []);
+  useEffect(() => {
+    const onFocus = () => check.current();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 }

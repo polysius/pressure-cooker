@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Board, BoardError, openBoard } from '../../src/core/board';
 import { defaultSettings, type ChannelId, type LoggedEvent, type ThreadId } from '../../src/core/model';
+import { inboxItems } from '../../src/core/inbox';
 import { schemaSql } from '../../src/core/schema';
 import { agentAuthor, newAgent, newBoard, newBoardWithChannel, owner, testRootFolder } from './helpers';
 
@@ -564,5 +565,107 @@ describe('a file database', () => {
     expect(second.latestSeq()).toBeGreaterThan(seq);
     second.close();
     expect(fs.existsSync(`${file}.pre-1.2.0`)).toBe(false);
+  });
+});
+
+describe('the Inbox', () => {
+  const text = (markdown: string) => ({ kind: 'text' as const, markdown });
+
+  it('an Agent writing the Handle is a Mention that announces the Thread; a Guest or the Owner doing it is not', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = newAgent(board, channel.id);
+    const guest = board.registerGuest('visitor');
+    board.postMessage({ threadId: agent.threadId, author: owner, body: text('@owner I am here') });
+    board.postMessage({ threadId: agent.threadId, author: { kind: 'guest', guestId: guest.id }, body: text('@owner psst') });
+    board.postMessage({ threadId: agent.threadId, author: agentAuthor(agent.id), body: text('no mention here') });
+    expect(board.getThread(agent.threadId)?.mentionAt).toBeNull();
+
+    const seq = board.latestSeq();
+    const message = board.postMessage({ threadId: agent.threadId, author: agentAuthor(agent.id), body: text('Need a call, @Owner.') });
+    expect(board.getThread(agent.threadId)?.mentionAt).toBe(message.createdAt);
+    expect(board.eventsSince(seq).some((e) => e.event.type === 'thread' && e.event.thread.mentionAt === message.createdAt)).toBe(true);
+  });
+
+  it('a tool call or a notice that holds the Handle is not a Mention', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = newAgent(board, channel.id);
+    board.postMessage({ threadId: agent.threadId, author: agentAuthor(agent.id), body: { kind: 'notice', text: '@owner' } });
+    expect(board.getThread(agent.threadId)?.mentionAt).toBeNull();
+  });
+
+  it('follows the Handle in Settings', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = newAgent(board, channel.id);
+    board.updateSettings({ handle: '@boss' });
+    board.postMessage({ threadId: agent.threadId, author: agentAuthor(agent.id), body: text('@owner?') });
+    expect(board.getThread(agent.threadId)?.mentionAt).toBeNull();
+    board.postMessage({ threadId: agent.threadId, author: agentAuthor(agent.id), body: text('@boss?') });
+    expect(board.getThread(agent.threadId)?.mentionAt).not.toBeNull();
+  });
+
+  it('Working to Idle of the current Agent is Your turn, and nothing else is', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = newAgent(board, channel.id);
+    board.setAgentStatus(agent.id, 'idle');
+    expect(board.getThread(agent.threadId)?.yourTurnAt).toBeNull();
+    board.setAgentStatus(agent.id, 'working');
+    expect(board.getThread(agent.threadId)?.yourTurnAt).toBeNull();
+    const seq = board.latestSeq();
+    board.setAgentStatus(agent.id, 'idle');
+    expect(board.getThread(agent.threadId)?.yourTurnAt).not.toBeNull();
+    expect(board.eventsSince(seq).some((e) => e.event.type === 'thread' && e.event.thread.yourTurnAt !== null)).toBe(true);
+  });
+
+  it('Working to Ended is not Your turn, and neither is a replaced Agent going Idle', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = newAgent(board, channel.id);
+    board.setAgentStatus(agent.id, 'working');
+    board.endAgent(agent.id);
+    expect(board.getThread(agent.threadId)?.yourTurnAt).toBeNull();
+
+    const old = newAgent(board, channel.id, 'bob');
+    board.setAgentStatus(old.id, 'working');
+    const { agent: fresh } = board.startFreshSession(old.threadId);
+    expect(board.getThread(old.threadId)?.yourTurnAt).toBeNull();
+    // The Fresh session's new Agent starting is not Your turn, and the old one finishing late is not either.
+    board.setAgentStatus(old.id, 'idle');
+    expect(board.getThread(old.threadId)?.yourTurnAt).toBeNull();
+    board.setAgentStatus(fresh.id, 'working');
+    expect(board.getThread(old.threadId)?.yourTurnAt).toBeNull();
+    board.setAgentStatus(fresh.id, 'idle');
+    expect(board.getThread(old.threadId)?.yourTurnAt).not.toBeNull();
+  });
+
+  it('markSeen sets the Owner\'s time from the server clock, announces the Thread, and clears both items', async () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = newAgent(board, channel.id);
+    board.postMessage({ threadId: agent.threadId, author: agentAuthor(agent.id), body: text('@owner?') });
+    board.setAgentStatus(agent.id, 'working');
+    board.setAgentStatus(agent.id, 'idle');
+    expect(inboxItems([board.getThread(agent.threadId)!])).toHaveLength(2);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const seq = board.latestSeq();
+    const seen = board.markSeen(agent.threadId);
+    expect(seen.ownerSeenAt).not.toBeNull();
+    expect(inboxItems([seen])).toEqual([]);
+    expect(board.eventsSince(seq).map((e) => e.event.type)).toEqual(['thread']);
+    expect(() => board.markSeen('th_missing' as ThreadId)).toThrow(BoardError);
+  });
+
+  it('a new Thread has the three times empty, in the Thread and in the snapshot', () => {
+    const { board, channel } = newBoardWithChannel();
+    const agent = newAgent(board, channel.id);
+    expect(board.getThread(agent.threadId)).toMatchObject({ ownerSeenAt: null, mentionAt: null, yourTurnAt: null });
+    expect(board.snapshot().threads[0]).toMatchObject({ ownerSeenAt: null, mentionAt: null, yourTurnAt: null });
+  });
+
+  it('accepts a Handle that starts with @ and has no spaces, and refuses the rest', () => {
+    const board = newBoard();
+    expect(board.getSettings().handle).toBe('@owner');
+    for (const bad of ['owner', '@', '@two words', '@own!er', '', ' @owner', '@.', '@-', '@...', '@owner.', '@-owner']) {
+      expect(() => board.updateSettings({ handle: bad }), bad).toThrow();
+    }
+    expect(board.updateSettings({ handle: '@the.boss-1_x' }).handle).toBe('@the.boss-1_x');
   });
 });

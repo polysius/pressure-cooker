@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { settingsSchema } from './codec';
+import { mentionsHandle } from './inbox';
 import { decideDelivery, deliveryTargetId } from './delivery';
 import { briefProblem, commandProblem, isWaiting, runMessage } from './run-card';
 import { folderNameFrom, isFullPath, relocateWithin, ROOT_NOT_FULL_PATH, type RootMove, uniqueFolderName } from './folders';
@@ -250,8 +251,9 @@ function migrateTo120(db: DatabaseSync, file: string): void {
     fs.rmSync(backup, { force: true });
     db.exec(`vacuum into '${backup.replaceAll("'", "''")}'`);
   }
-  // A board from before effort or dropped Deliveries still has to be readable by the rebuilds below.
-  addMissingColumns(db);
+  // A board from before effort or dropped Deliveries still has to be readable by the rebuilds below. The `threads`
+  // columns are left to the open that follows, because the rebuild does not read them and a failed migration must change nothing.
+  addMissingColumns(db, (added) => added.table !== 'threads');
   allowDroppedDeliveries(db);
 
   db.exec('pragma foreign_keys = off');
@@ -357,8 +359,9 @@ function renameAuthorsAndNotices(db: DatabaseSync): void {
     update threads set created_by = '{"kind":"app"}' where json_extract(created_by, '$.kind') = 'janko';`);
 }
 
-function addMissingColumns(db: DatabaseSync): void {
-  for (const { table, column, type } of addedColumns) {
+function addMissingColumns(db: DatabaseSync, wanted: (added: (typeof addedColumns)[number]) => boolean = () => true): void {
+  for (const added of addedColumns.filter(wanted)) {
+    const { table, column, type } = added;
     const present = db.prepare(`pragma table_info(${table})`).all().some((info) => info.name === column);
     // The names come from `addedColumns`, never from input.
     if (!present) db.exec(`alter table ${table} add column ${column} ${type}`);
@@ -965,8 +968,17 @@ export class Board {
       .prepare('insert into messages (id, thread_id, author, body, created_at) values (?, ?, ?, ?, ?)')
       .run(message.id, thread.id, JSON.stringify(author), JSON.stringify(body), message.createdAt);
     this.append({ type: 'message', message });
+    this.recordMention(thread, message);
     this.recordDelivery(thread, message);
     return message;
+  }
+
+  /** An Agent's text that writes the Owner's Handle is a Mention. A Guest's or the Owner's Message never is. */
+  private recordMention(thread: Thread, message: Message): void {
+    if (message.author.kind !== 'agent' || message.body.kind !== 'text') return;
+    if (!mentionsHandle(message.body.markdown, this.getSettings().handle)) return;
+    this.db.prepare('update threads set mention_at = ? where id = ?').run(message.createdAt, thread.id);
+    this.append({ type: 'thread', thread: this.requireThread(thread.id) });
   }
 
   private requireAuthorExists(author: Author): void {
@@ -1244,8 +1256,32 @@ export class Board {
 
   // ---- agents (the board side; processes belong to the Agent engine) ----
 
+  /** Going from Working to Idle is the Thread's Your turn, when the Agent is the Thread's current one. This is the only place it is set. */
   setAgentStatus(id: AgentId, status: AgentStatus): Agent {
-    return this.updateAgent(id, 'status', status);
+    return this.write(() => {
+      const before = this.requireAgent(id);
+      const agent = this.storeAgentColumn(id, 'status', status);
+      if (before.status === 'working' && status === 'idle') this.recordYourTurn(agent);
+      return agent;
+    });
+  }
+
+  private recordYourTurn(agent: Agent): void {
+    const thread = this.getThread(agent.threadId);
+    if (thread?.kind !== 'agent' || thread.agentId !== agent.id) return;
+    this.db.prepare('update threads set your_turn_at = ? where id = ?').run(new Date().toISOString(), thread.id);
+    this.append({ type: 'thread', thread: this.requireThread(thread.id) });
+  }
+
+  /** The Owner has the Thread open. Uses the server's clock, so the Inbox compares only times from one clock. */
+  markSeen(threadId: ThreadId): Thread {
+    return this.write(() => {
+      this.requireThread(threadId);
+      this.db.prepare('update threads set owner_seen_at = ? where id = ?').run(new Date().toISOString(), threadId);
+      const thread = this.requireThread(threadId);
+      this.append({ type: 'thread', thread });
+      return thread;
+    });
   }
 
   setAgentSession(id: AgentId, sessionId: string | null): Agent {

@@ -87,6 +87,12 @@ export type Thread = {
   createdAt: Timestamp;
   /** Time of the latest Message, for ordering the thread list. */
   lastActivityAt: Timestamp;
+  /** When the Owner last had this Thread in view. Null until they first do. The Inbox compares the two times below with it. */
+  ownerSeenAt: Timestamp | null;
+  /** When an Agent last wrote the Owner's Handle in a Message here: a Mention. */
+  mentionAt: Timestamp | null;
+  /** When this Thread's current Agent last went from Working to Idle: Your turn. */
+  yourTurnAt: Timestamp | null;
 } & ThreadKind;
 
 /**
@@ -180,6 +186,8 @@ export interface Settings {
    * `defaultSettings`: the Board is opened with it.
    */
   rootFolder: string;
+  /** The Owner's Handle: what Agents write, such as `@owner`, to put a Mention in the Owner's Inbox. */
+  handle: string;
 }
 
 export const defaultSettings: Omit<Settings, 'rootFolder'> = {
@@ -189,6 +197,7 @@ export const defaultSettings: Omit<Settings, 'rootFolder'> = {
   defaultEffort: 'xhigh',
   codingModel: 'sonnet',
   codingEffort: 'medium',
+  handle: '@owner',
 };
 
 /**
